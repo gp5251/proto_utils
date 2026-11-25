@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'node:path';
+import fs from 'node:fs';
 import { ProtoDefinitionProvider } from './providers/definition';
 import { ProtoSemanticTokensProvider, SEMANTIC_LEGEND } from './providers/semanticTokens';
 import { ProtoCallLensProvider } from './providers/callLens';
@@ -27,7 +28,14 @@ export async function activate(context: vscode.ExtensionContext) {
   const projectGet = (key: string): unknown => projectConfig?.get(key);
   const getSetting = (key: string): unknown =>
     projectGet(key) ?? vscode.workspace.getConfiguration('protoUtils').get(key);
-  const { protoDir, protoDirExplicit } = resolveRunnerConfigPure(getSetting, workspaceDirs[0]);
+  // 配置的 protoDir 在磁盘上不存在(或不是目录)→ 回退工作区根(0.3.93),扫描根随之回到全工作区
+  const { protoDir, protoDirExplicit } = resolveRunnerConfigPure(getSetting, workspaceDirs[0], undefined, (p) => {
+    try {
+      return fs.statSync(p).isDirectory();
+    } catch {
+      return false;
+    }
+  });
   // 用户配置的扫描排除目录,runner/codegen/位置索引三层共用(0.3.13;索引层 0.3.44 起接入)
   const scanExcludes = resolveScanExcludes(getSetting, workspaceDirs[0]);
 

@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import fs from 'node:fs';
 import type { ServiceRegistry, ServicesPayload } from './serviceRegistry';
 import type { CallResultPayload, CallRunner } from './callHandler';
 import type { MetadataEntry, TlsSettings } from './config';
@@ -897,6 +898,7 @@ export class WorkbenchSession {
 export type WorkbenchPanelDeps = WorkbenchSessionDeps;
 
 /** 读取 protoUtils.runner.* 全量配置;protoDir 为空 = 工作区根,相对路径相对 workspace folder。
+ *  配置的 protoDir 在磁盘上不存在(或不是目录)→ 回退工作区根(0.3.93);每次调用现查,目录补建后下次加载自动纠正。
  *  persistedServer(0.3.75):顶栏编辑持久化值,优先于老配置项 runner.server。
  *  projectGet(0.3.82):项目文件 .proto-utils/settings.json 的 get,压过 VS Code settings(分层在调用方组合)。 */
 export function resolveRunnerConfig(
@@ -916,6 +918,13 @@ export function resolveRunnerConfig(
     (key) => (projectGet ? projectGet(key) : undefined) ?? config.get(key),
     root,
     persistedServer,
+    (p) => {
+      try {
+        return fs.statSync(p).isDirectory();
+      } catch {
+        return false;
+      }
+    },
   );
   return {
     server: resolved.server,

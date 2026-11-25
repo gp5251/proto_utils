@@ -23,9 +23,9 @@ export interface TlsSettings {
 export interface RunnerConfig {
   /** gRPC 服务器地址 host:port */
   server: string;
-  /** proto 目录绝对路径;无工作区且未配置时为 null(调用方负责报错提示) */
+  /** proto 目录绝对路径;无工作区且未配置(或配置目录不存在)时为 null(调用方负责报错提示) */
   protoDir: string | null;
-  /** runner.protoDir 是否被显式配置(非空);false 时 protoDir 为 workspace 回退值(0.3.14 起 codegen 依此决定扫描根) */
+  /** runner.protoDir 是否被显式配置(非空)且未因目录不存在被回退;false 时 protoDir 为 workspace 回退值(0.3.14 起 codegen 依此决定扫描根) */
   protoDirExplicit: boolean;
   /** TLS 通道设置(0.3.35) */
   tls: TlsSettings;
@@ -143,6 +143,8 @@ export function resolveRunnerConfig(
   get: (key: string) => unknown,
   workspaceRoot: string | undefined,
   persistedServer?: string | null,
+  /** 目录存在性检查(宿主注入真实 fs);不注入则不做存在性回退,保持旧行为。 */
+  dirExists?: (p: string) => boolean,
 ): RunnerConfig {
   // 服务器地址三层回退(0.3.75):顶栏编辑持久化值 ?? 老配置项 runner.server ?? 默认。
   // 配置项声明移除后 settings.json 残值仍作老用户迁移默认,新安装直接落默认。
@@ -153,10 +155,17 @@ export function resolveRunnerConfig(
   const rawDir = get('runner.protoDir');
   const dir = typeof rawDir === 'string' ? rawDir.trim() : '';
   let protoDir: string | null;
+  let protoDirExplicit = dir !== '';
   if (dir === '') {
     protoDir = workspaceRoot ?? null;
   } else {
     protoDir = path.isAbsolute(dir) ? path.normalize(dir) : path.join(workspaceRoot ?? '', dir);
+    // 配置的目录在磁盘上不存在(或不是目录)→ 回退工作区根(0.3.93);
+    // explicit 随之置 false,语言服务/codegen 扫描根一并回到全工作区。
+    if (dirExists && !dirExists(protoDir)) {
+      protoDir = workspaceRoot ?? null;
+      protoDirExplicit = false;
+    }
   }
 
   const tls: TlsSettings = {
@@ -182,7 +191,7 @@ export function resolveRunnerConfig(
   return {
     server,
     protoDir,
-    protoDirExplicit: dir !== '',
+    protoDirExplicit,
     tls,
     metadata: parseMetadataEntries(get('runner.metadata')),
     timeoutMs,

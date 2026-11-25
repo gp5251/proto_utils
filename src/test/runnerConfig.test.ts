@@ -124,6 +124,49 @@ test('scan.excludeDirs:非数组/空配置 → 空排除集', () => {
   assert.equal(resolveScanExcludes((k) => (k === 'scan.excludeDirs' ? 'out' : undefined), ROOT).paths.length, 0);
 });
 
+// ---- protoDir 存在性回退(0.3.93):配置的目录在磁盘上不存在(或不是目录)→ 默认工作区根 ----
+// dirExists 由宿主注入真实 fs 检查;不注入时保持旧行为(上方既有用例均未注入)。
+
+test('protoDir 存在性回退:显式相对目录不存在 → 回退工作区根且 explicit=false', () => {
+  const values: Record<string, unknown> = { 'runner.protoDir': 'protos' };
+  // 只有工作区根真实存在;ROOT/protos 不存在
+  const cfg = resolveRunnerConfig((k) => values[k], ROOT, undefined, (p) => p === ROOT);
+  assert.equal(cfg.protoDir, ROOT);
+  assert.equal(cfg.protoDirExplicit, false);
+});
+
+test('protoDir 存在性回退:目录存在 → 原样采用;检查的是解析后的绝对路径', () => {
+  const values: Record<string, unknown> = { 'runner.protoDir': 'protos' };
+  const resolved = path.join(ROOT, 'protos');
+  // 谓词只认解析后的绝对路径:若拿未解析的相对路径来检查则判不存在而错误回退
+  const cfg = resolveRunnerConfig((k) => values[k], ROOT, undefined, (p) => p === resolved);
+  assert.equal(cfg.protoDir, resolved);
+  assert.equal(cfg.protoDirExplicit, true);
+});
+
+test('protoDir 存在性回退:显式绝对目录不存在 → 回退工作区根', () => {
+  const abs = path.resolve('/elsewhere/protos');
+  const cfg = resolveRunnerConfig((k) => (k === 'runner.protoDir' ? abs : undefined), ROOT, undefined, (p) => p === ROOT);
+  assert.equal(cfg.protoDir, ROOT);
+  assert.equal(cfg.protoDirExplicit, false);
+});
+
+test('protoDir 存在性回退:无工作区且显式目录不存在 → protoDir null', () => {
+  const cfg = resolveRunnerConfig(
+    (k) => (k === 'runner.protoDir' ? 'protos' : undefined),
+    undefined,
+    undefined,
+    () => false,
+  );
+  assert.equal(cfg.protoDir, null);
+});
+
+test('protoDir 存在性回退:空配置不走存在性检查,直接工作区根', () => {
+  const cfg = resolveRunnerConfig(() => undefined, ROOT, undefined, () => false);
+  assert.equal(cfg.protoDir, ROOT);
+  assert.equal(cfg.protoDirExplicit, false);
+});
+
 test('项目级配置分层(0.3.82):projectGet ?? vscodeGet;persistedServer 仍最高', () => {
   const project: Record<string, unknown> = { 'runner.server': 'proj:1', 'runner.timeoutMs': 3000 };
   const vs: Record<string, unknown> = { 'runner.server': 'vs:2', 'runner.protoDir': 'protos' };
