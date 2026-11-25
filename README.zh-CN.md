@@ -2,77 +2,144 @@
 
 [English](https://github.com/gp5251/proto_utils/blob/main/README.md) | 中文
 
-面向 VS Code 的 Proto3 一体化插件:**语法高亮 · 跳转定义 · 悬停文档 · TypeScript 类型生成 · 编辑器内 gRPC 调用**。
-零外部依赖——无需安装 `protoc`、`buf` 或任何命令行工具。
+一体化 Proto3 VS Code 扩展:**语法高亮 · 跳转定义 · 悬停文档 · TypeScript 类型生成 · 编辑器内 gRPC 调用**。
+零外部依赖——无需安装 `protoc`、`buf` 或任何 CLI 工具。
 
 ## 功能总览
 
 | 能力 | 说明 |
 | --- | --- |
-| 🖋 **语言服务** | Proto3 语法高亮,内置标量与自定义类型着色区分 |
-| 🔍 **跳转与悬停** | 同文件 / import / package 命名空间的类型跳转;悬停显示类型摘要与前导注释 |
-| 🧭 **大纲导航** | `message` / `enum` / `service` / rpc 方法全部进入大纲与符号搜索 |
-| 🏗 **TS 类型生成** | `message` / `enum` / `repeated` / `map` / `oneof` → TypeScript;`service` → `<Name>Client` 调用接口(四种流式方向) |
-| 📞 **RPC 工作台** | Schema 表单、四种 gRPC 调用方向、环境变量、历史、grpcurl 导出、响应折叠树,以及「▶ 调用」带来的零配置单文件作用域 |
-| 🔁 **调用序列** | 用 `{{stepN.path}}` / 环境变量串联 rpc 方法并添加步骤断言;命名序列存工作区可复用 |
-| 🩺 **实时诊断** | 语法错就地飘红、缺失类型与重名在引用处标红,支持一键补 import |
+| 🖋 **语言服务** | Proto3 高亮,内置标量与自定义类型异色 |
+| 🔍 **跳转与悬停** | 同文件 / import / package 命名空间跳转;悬停显示类型摘要与前置注释 |
+| 🧭 **大纲导航** | `message` / `enum` / `service` / rpc 方法进大纲与符号搜索 |
+| 🏗 **TS 类型生成** | `message` / `enum` / `repeated` / `map` / `oneof` → TypeScript;`service` → `<Name>Client` 接口(四种流方向) |
+| 📞 **RPC 工作台** | schema 驱动表单;四种 gRPC 方向;环境、历史、grpcurl 导出、响应折叠树、零配置单文件作用域 |
+| 🔁 **调用序列** | `{{stepN.path}}` / 环境变量与步级断言串联方法;命名序列持久化到工作区 |
+| 🩺 **实时诊断** | 语法错、缺失类型、重名在引用处飘红;一键补 import |
 
 ## 界面速览
 
 ### RPC 工作台
 
-按 proto schema 自动生成的请求表单:每个字段带类型徽标、可选/必填标记与 proto 注释;嵌套 message 与枚举就地展开;Headers 编辑器随调用携带 metadata。
+schema 驱动请求表单:类型徽标、可选/必填标记、proto 注释、嵌套与枚举 inline 展开。
 
 ![RPC 工作台](docs/images/rpc-workbench.png)
 
 ### 一元调用 · 响应折叠树
 
-响应数据以 DevTools 风格折叠树逐级展示,长字符串截断、int64 以字符串往返保持精度;「Response metadata」折叠块展示服务器返回的 headers/trailers。
+DevTools 风格折叠树;长字符串截断;int64 以字符串往返;headers/trailers 在响应 metadata 区。
 
 ![响应折叠树](docs/images/rpc-result.png)
 
 ### 服务端流 · 分 chunk 折叠
 
-服务端流按 chunk 折叠展示,可单独展开某条消息,随时取消;长流只保留最近 200 条,计数仍为真实总量。
+按 chunk 折叠、随时可取消;只保留最近 200 条而计数仍为真实总量。
 
 ![服务端流](docs/images/rpc-stream.png)
 
 ### 亮色主题
 
-工作台配色自动跟随 VS Code 明/暗主题切换(暗色 GitHub Dark、亮色 GitHub Light)。
+配色自动跟随 VS Code 明/暗主题(GitHub Light / GitHub Dark 固定配色)。
 
 ![亮色主题](docs/images/rpc-workbench-light.png)
 
 ## 快速上手
 
-1. 打开包含 `.proto` 文件的工作区,插件自动索引。
-2. **生成类型**:右键 `.proto` 文件 → *生成 TypeScript 类型*,或 `Ctrl+Shift+P` 运行全量生成。
-3. **调用 gRPC**:rpc 方法上方点击「▶ 调用」,在工作台填表发送。自包含的 proto 与同目录 import 无需任何配置;import 跨目录、或想在一个列表里浏览整个目录的服务时,再把 `protoUtils.runner.protoDir` 指向 proto 目录。点击工作台顶栏的服务器地址可原地编辑并自动记住(按工作区隔离,默认 `localhost:50051`)。
-
-## 功能
-
-- 为 `.proto` 文件提供 Proto3 语法高亮
-- 区分内置标量类型和自定义类型
-- 支持同文件、导入文件和 package 命名空间中的类型定义跳转
-- 悬停在类型引用或定义上时显示类型摘要(种类 + 限定名)与定义处前导注释
-- 大纲/符号导航:列出 `message`、`enum`、`service` 及 service 下的 rpc 方法
-- 将 `message`、`enum`、`repeated`、`map` 和 `oneof` 生成为 TypeScript 类型
-- 将 `service` 生成为客户端调用接口(`<Name>Client`,流式方向用 `AsyncIterable` 表达)
-- 根据多个 `.proto` 文件之间的类型引用生成 TypeScript `import type`(默认带 `.ts` 后缀;跨模块同名类型自动取别名,避免重复标识符)
-- 单文件生成或一键全量生成全部 proto
-- 在 rpc 方法上方提供「▶ 调用」CodeLens,一键打开 RPC 工作台并预选方法;`protoUtils.runner.protoDir` 之外的文件还会把工作台收窄到该文件,做到零配置直接调用
-- RPC 工作台:按 proto schema 自动生成请求表单,提供 Timestamp/Duration/wrapper 输入助手;支持一元、服务端流、客户端流与双向流;响应折叠树、请求历史与「复制为 grpcurl」
-- 环境变量:在 `.proto-utils/environments.json` 定义并切换变量集,服务器地址、请求字段与 Headers 可用 `{{name}}`（含密钥的环境文件请勿提交版本库）
-- 调用序列:把若干方法依次执行,调用或断言失败即中止;后步可用 `{{stepN.path}}` 与环境变量,服务端流可引 `chunks[i]`;每步可配响应断言(`eq` / `neq` / `contains` / `exists` / `notExists` / `lt` / `gt`);命名序列持久化到 `.proto-utils/sequences.json`,可存/载/删
-- 项目级配置：`.proto-utils/settings.json`（进版本库、团队共享）可覆盖任意 `protoUtils.*` 设置——扁平点分键、不带 `protoUtils.` 前缀；优先级：工作台顶栏地址 > 项目文件 > VS Code 设置 > 默认值。用命令 **Proto Utils: 创建项目配置文件** 生成
-- 保存 `.proto` 文件或工作台加载 proto 后报告诊断:语法错就地飘红(可收窄到出错 token),缺失类型/重名在引用处与声明处飘红;工作台错误卡片同步以红色波浪线标出出错点
-
+1. 打开含 `.proto` 文件的工作区——自动索引。
+2. **生成类型**:右键 `.proto` → *Generate TypeScript Types*,或命令面板批量生成。
+3. **调用 gRPC**:点 rpc 方法上方「▶ 调用」CodeLens,填表发送。自包含 proto 与同目录 import 零配置;跨目录 import 需设 `protoUtils.runner.protoDir`。服务器地址在工作台顶栏点击原地编辑(按工作区记忆)。
 
 ## 基本使用
 
-### 项目级配置
+### 编辑和跳转
 
-运行命令 **Proto Utils: 创建项目配置文件** 生成 `.proto-utils/settings.json`，模板键值全部等于默认值（创建本身不改变行为）。键名 = 设置项去掉 `protoUtils.` 前缀：
+- 打开即高亮;大纲 / 符号搜索列出 message、enum、service 与 rpc 方法。
+- `Ctrl`/`Cmd`+点击类型名跳转定义(同文件、import 文件、package 命名空间)。
+- 悬停显示类型摘要(kind + 全限定名)与前置注释。
+- 保存 / 工作台加载时诊断:语法错收窄到出错 token;缺失类型与重名在引用处和声明处飘红;一键补 import。
+
+### 生成 TypeScript 类型
+
+- 右键(编辑器或资源管理器)或命令面板:单文件,或 **All Protos**(含跨文件 import 目标)。输出缺省 `generated/`;每次运行覆盖——不要手改生成文件。
+- 跨文件引用自动生成 `import type`(缺省带 `.ts` 后缀,见 `codeGen.importExtension`);跨模块同名类型取确定性别名。
+- `service` 生成 `<Name>Client` 接口:
+
+| RPC 类型 | 生成签名 |
+| --- | --- |
+| 一元 | `(request: Req) => Promise<Resp>` |
+| 服务端流 | `(request: Req) => AsyncIterable<Resp>` |
+| 客户端流 | `(request: AsyncIterable<Req>) => Promise<Resp>` |
+| 双向流 | `(request: AsyncIterable<Req>) => AsyncIterable<Resp>` |
+
+- 命名自包含:嵌套类型拍平、冲突取确定性限定名;保留字加 `_` 后缀;内置 WKT 本地声明(无悬空 import);非法 `Record` 键回退 `string`。完整规则见 [ADR-0005](https://github.com/gp5251/proto_utils/blob/main/docs/adr/0005-codegen-contract-frozen-rewrite-on-protobufjs.md)。
+- 批量生成走可取消进度通知、逐文件报失败;两个 proto 映射到同一输出文件时拒绝写入;`codeGen.outputDir` 必须为工作区相对路径。
+
+示例——`protos/account/user.proto`(所有 proto 在 `protos/` 下)生成 `generated/user.ts`:
+
+```proto
+syntax = "proto3";
+package account.profile;
+message User {
+  string user_name = 1;
+  repeated string roles = 2;
+}
+```
+
+```ts
+// Generated by proto-utils. Do not edit.
+export interface User {
+  userName: string;
+  roles: string[];
+}
+```
+
+### 调用 RPC(RPC 工作台)
+
+经「▶ 调用」CodeLens(预选方法)或 **Proto Utils: Open RPC Workbench** 打开。
+
+- schema 驱动表单;嵌套 message 以 JSON/JSON5 编辑(注释、尾逗号、单引号、裸键);Timestamp/Duration/wrapper 助手。
+- 四种调用方向。client/双向流走显式会话:**打开流** → 逐条发送当前表单 → **结束发送**([ADR-0013](https://github.com/gp5251/proto_utils/blob/main/docs/adr/0013-client-and-bidi-stream-sessions.md))。
+- 响应为可折叠 JSON 树(全部展开/收起);长字符串截断;int64 以字符串往返。「响应 metadata」展示服务器 headers/trailers(`-bin` 键以 base64 显示)。
+- 服务端流按 chunk 折叠、随时可取消;只保留最近 200 条(计数仍真实)。**流接收**盒设置最大消息数(缺省 100,`0` = 不限,收满自动停);盒内回车不会误发送调用。
+- 模糊搜索(`ldp` 命中 `ExecuteOpenLDProg`);过滤态方法行的定位图标清过滤、展开并居中目标行,瞬时高亮。
+- proto 变更自动刷新服务列表且不丢表单状态;含请求历史(100 条)与复制为 grpcurl。
+- 环境:`.proto-utils/environments.json` 变量集切换;`{{name}}` 可用于地址、请求字段与 Headers(密钥不进版本库)。
+- 主题跟随 VS Code;折叠热区、复制图标与树行均可 Enter/Space 操作并暴露 `aria-expanded`;toast 为 `aria-live`、按结果着色、Reset/Remove 带撤销;尊重 reduced-motion。
+
+#### 接口来源(单文件作用域)
+
+- 对 `protoDir` **外**(或未配置目录)的文件点「▶ 调用」,列表收窄到该文件;调用与 grpcurl 同口径解析。目录内文件不收窄。
+- 顶栏**来源**标识清除作用域;不收服务的被作用域文件有专属空态与**显示全部服务**动作。
+- 跨目录 import 仍需 `protoDir`;被作用域文件单独 watch;序列需先清除作用域,序列运行中来源锁定。
+
+工作台设置:
+
+| 设置 | 缺省 | 用途 |
+| --- | --- | --- |
+| `protoUtils.runner.protoDir` | `""` | proto 目录(import 相对它解析;空或目录不存在 = 工作区根)。显式设置且目录存在时 codegen 也只扫该目录 |
+| `protoUtils.runner.tls` | `false` | TLS 通道(缺省明文) |
+| `protoUtils.runner.tlsRootCert` | `""` | 根证书 PEM 路径;空 = 系统 CA |
+| `protoUtils.runner.tlsClientCert` | `""` | 客户端证书 PEM(双向 TLS;与 `tlsClientKey` 成对) |
+| `protoUtils.runner.tlsClientKey` | `""` | 客户端私钥 PEM(双向 TLS;与 `tlsClientCert` 成对) |
+| `protoUtils.runner.metadata` | `[]` | 默认请求头,每行一条 `"Key: Value"`;Headers 编辑器可按调用修改 |
+| `protoUtils.runner.timeoutMs` | `15000` | 一元 deadline(ms);`0` = 不限。服务端流始终不限 |
+| `protoUtils.runner.connProbeIntervalMs` | `5000` | 连接探测间隔(ms);`0` = 仅打开/刷新/改地址时探 |
+
+- TLS:仅 `tlsRootCert` = 单向 TLS;客户端证书 + 私钥成对 = 双向 TLS(只给其一调用时报错)。PEM 路径可绝对或工作区相对。
+- `runner.metadata` 作各方法 Headers 编辑器初值;编辑器修改只影响后续调用。设置现读生效、无需重开工作台;服务器地址在顶栏而非设置项。
+
+### 调用序列
+
+- 「+ 加入序列」带入参快照;同一方法可重复加入、入参独立;可调序/删除;步默认折叠,表单|JSON 双模式编辑。
+- 步级 Headers 覆盖(同 key 步级优先)、最大消息数、断言(`eq` / `neq` / `contains` / `exists` / `notExists` / `lt` / `gt`),路径支持 `data.*`、`chunks[i].*`、`count`、`dropped`、`durationMs`。
+- 数据管道:后步入参写 `{{stepN.path}}`(`{{step0.data.token}}`、`{{step0.chunks[1].data.id}}`)。整值占位保 JSON 类型;字符串内插值做拼接;取不到值该步失败,前向/自引用编辑时标红。
+- 任一失败(gRPC 错、占位取空、断言不通过)即中止整条;运行前整体校验点名失效方法。流步骤自然结束或**结束并继续**推进;**停止**中止全部。
+- 运行报告:逐步状态、耗时、响应体(流展示各 chunk),可整体复制。运行中禁移/删步与加载序列。
+- 命名序列持久化到 `.proto-utils/sequences.json`(可团队共享):原子写、串行保存、损坏文件备份旁置并重置空态,错误指明备份名。
+
+## 配置
+
+VS Code 设置搜 `Proto Utils`,或工作区 `.vscode/settings.json`。项目级 `.proto-utils/settings.json`(经 **Proto Utils: Create Project Config File** 创建)以去前缀扁平点分键覆盖任意设置;优先级:顶栏地址 > 项目文件 > VS Code 设置 > 缺省。`runner.protoDir` / `scan.excludeDirs` 改动需重载窗口。
 
 ```json
 {
@@ -83,216 +150,44 @@
 }
 ```
 
-该文件用于提交进版本库，给全团队同一份默认值。文件里写了的键压过 VS Code 设置（用户级与工作区级），没写的键正常回退；工作台顶栏编辑的服务器地址仍优先于一切。改动即时生效，`runner.protoDir` / `scan.excludeDirs` 除外——与 VS Code 设置同款限制，需 reload 窗口。
-
-### 编辑和跳转
-
-在工作区中打开 `.proto` 文件后，插件会自动激活并索引工作区内的 Proto3 文件。
-
-- 语法高亮会自动生效。
-- 按住 `Ctrl` 并点击类型名称，可跳转到对应的 `message` 或 `enum` 定义。
-- macOS 使用 `Cmd` + 点击。
-
-跨文件跳转需要目标类型所在的文件位于当前 VS Code 工作区中，并通过 Proto `import` 或 package 名称可解析。
-
-### 生成 TypeScript 类型
-
-可以通过以下任一方式生成类型：
-
-1. 在编辑器或资源管理器中右键点击 `.proto` 文件，选择 **Proto Utils: 生成 TypeScript 类型**（仅当前文件）或 **Proto Utils: 生成 TypeScript 类型(全部 proto)**（全部 proto，含跨文件 import 目标）。
-2. 打开命令面板运行同名命令。使用命令面板的单文件命令时，应先打开目标 `.proto` 文件。
-
-默认情况下，生成文件写入工作区的 `generated/` 目录。若 Proto 文件为 `protos/account/user.proto`（且 proto 都在 `protos/` 下）：
-
-```proto
-syntax = "proto3";
-
-package account.profile;
-
-message User {
-  string user_name = 1;
-  repeated string roles = 2;
-}
-```
-
-默认(`pathMapping: "file"`)输出路径为：
-
-```text
-generated/user.ts
-```
-
-生成内容类似：
-
-```ts
-// Generated by proto-utils. Do not edit.
-
-export interface User {
-  userName: string;
-  roles: string[];
-}
-```
-
-每次执行生成命令都会覆盖对应的输出文件，请勿手动修改生成文件。
-
-#### 命名与自包含
-
-产物可独立编译:导出名唯一、引用全部可解析。
-
-- 嵌套类型平铺为顶层导出。两个类型将同名时(如 `Foo.Request` 与 `Bar.Request`)取确定性限定名(`FooRequest`、`BarRequest`);顶层类型保持原名,仍撞名加数字后缀。跨文件 import 恒用目标文件的实际导出名。
-- camelCase 折叠撞名的字段(如 `foo_bar` 与 `fooBar`)两者都保留:一个维持 camelCase,另一个回退原始书写名。
-- 类型名命中 TS 保留字或遮蔽产物依赖的内建类型(`Record`、`Promise`、`AsyncIterable`、`Uint8Array`)时加 `_` 后缀(如 `Record_`)。
-- 内建 well-known 类型(`google.protobuf.Timestamp`、`Struct` 等)在每个引用它的文件里就地生成本地声明(含 `Struct`/`Value` 递归闭包),不产生悬空 import;与本地类型同名时取 `GoogleProtobuf` 前缀。
-- 不能作 `Record` 键的 map 键(`int64Style: "bigint"` 的 `bigint`、`bool`)一律回退 `string`;union 风格的空 enum 产 `never`。
-
-全量命令在可取消的进度通知中执行,单文件写失败不中断其余文件、结束后点名汇总。两个命令都会在多个 proto 映射到同一输出文件时拒绝落盘;`codeGen.outputDir` 必须是工作区内的相对路径。
-
-#### service 生成客户端调用接口
-
-每个 `service` 生成一个 `<Name>Client` 接口,方法签名的请求/响应类型按流式方向推导:
-
-| RPC 形态 | 生成的签名 |
-| --- | --- |
-| 一元 | `(request: Req) => Promise<Resp>` |
-| 服务端流 | `(request: Req) => AsyncIterable<Resp>` |
-| 客户端流 | `(request: AsyncIterable<Req>) => Promise<Resp>` |
-| 双向流 | `(request: AsyncIterable<Req>) => AsyncIterable<Resp>` |
-
-跨文件的请求/响应类型自动生成 `import type`(默认带 `.ts` 后缀,可用 `protoUtils.codeGen.importExtension` 关闭);不同模块的同名类型(如两处 `ResponseStatus`)会自动按路径取确定性别名,避免重复标识符报错。
-
-### 调用 RPC(RPC 工作台)
-
-在 `.proto` 文件中,每个 rpc 方法上方都会出现「▶ 调用」CodeLens。点击后 RPC 工作台打开并预选该方法;若该文件在 `protoUtils.runner.protoDir` 之外,工作台还会收窄到这一个文件(见下)。也可以通过命令面板运行 **Proto Utils: 打开 RPC 工作台**,或右键 `.proto` 编辑器选择同名命令,手动选择服务和方法。
-
-- 表单按请求消息的字段 schema 自动生成,嵌套 message 以 JSON/JSON5 编辑(支持注释、尾逗号、单引号、裸键名)。
-- 一元调用在响应区以可折叠 JSON 树展示结果,嵌套对象/数组默认收起、逐级展开,长字符串截断,附「全部展开/全部收起」快捷按钮;服务端流调用按 chunk 折叠展示,可随时取消;长流只保留最近 200 条的折叠数据与原始 JSON(计数仍为真实总量),防止内存与页面被无限撑大。原始 JSON 仍可一键复制。流方法可配「最大消息数」(缺省 100,`0` = 不限),收满自动停止并按「完成」展示。该设置位于独立的「流接收」盒,与请求参数区一眼可分;盒内回车不会误发送调用(0.3.92)。
-- 响应区带「Response metadata / 响应 metadata」折叠块,展示服务器返回的 headers 与 trailers(二进制 `-bin` 键以 base64 显示),有数据才出现。
-- proto 文件变更(保存、外部修改)会自动刷新服务列表,不丢表单状态。
-- 搜索框为模糊匹配(子序列,大小写不敏感):`ldp` 可命中 `ExecuteOpenLDProg`;子串命中仍然有效。
-- 搜索过滤后方法行出现定位图标:点击清除过滤恢复全量列表、展开所在服务与目标方法、居中滚动并瞬时高亮目标行,方便查看目标上下的邻近方法(0.3.90)。
-- 审计修复批次(0.3.91):枚举下拉在方法重展开/定位跳入后保留已选值;序列启动时 proto 加载失败给可见报错而非运行/停止卡死;运行报告不再错位(运行中禁移/删/加载步,加载序列清旧报告);sequences.json 原子写、损坏可备份重建;JSON 模式显式空嵌套 message 保留;剪贴板失败有提示、报告复制有成功反馈;Reset/Remove 带撤销;校验文案本地化;JSON 树字符串改用语法色而非报错红;方法计数复数正确;不可达红字恢复后不再残留。
-- client-streaming 与双向流走显式会话(见 `docs/adr/0013`):先「打开流」,把当前表单逐条「发送消息」,最后「结束发送」;bidi 的响应与服务端流一样按 chunk 折叠、随时可取消。
-- 工作台界面配色自动跟随 VS Code 明/暗主题(暗色为 GitHub Dark、亮色为 GitHub Light 固定配色,见 `docs/adr/0011`)。
-- Headers 编辑器默认折叠并带行数徽标;各折叠热区(服务、方法、schema、headers、历史、响应 metadata、chunk、序列步骤)都可键盘 Enter/Space 操作并暴露 `aria-expanded`,复制图标与 JSON 树行同套键盘契约(0.3.91);toast 为 `aria-live` 且按结果着色,Reset/Remove 带撤销;`prefers-reduced-motion` 下降级转圈与平滑滚动。
-
-#### 接口来源(单文件作用域)
-
-在 `protoUtils.runner.protoDir` **之外**的文件(或根本没配 proto 目录)上点「▶ 调用」,工作台会收窄到这一个文件:服务列表只列它声明的接口,调用与「复制为 grpcurl」也都按它解析。已在 `protoDir` 内的文件不收窄——目录扫描本就覆盖它,收窄只会白白藏起其他服务。
-
-- 顶栏出现「来源」标识,显示文件名(悬浮看完整路径);点它即清除作用域,回到 proto 目录下的全部服务。
-- 作用域文件里没有 `service` 时,空态会说清是这一个文件没声明服务并给「显示全部服务」按钮,而不是让你去改 `protoDir`。
-- 跨目录 `import` 仍需把 `protoUtils.runner.protoDir` 指到 import 根;此类 import 失败时错误卡片直接给出这条指引并提示点刷新。
-- 作用域文件被单独监听,即使在工作区之外,外部修改也会刷新列表(与工作区全局 watcher 共用 500ms 防抖);文件被删则按路径点名报错。
-- 作用域态下不能运行序列——序列可能引用当前筛选之外的服务,工作台会请你先清除来源,而不是把有效步骤报成「方法失效」。
-- 序列运行期间来源锁定:此时点别的文件的「▶ 调用」会保持现状并说明原因。
-
-#### 调用序列(依次执行多个方法)
-
-工作台顶部的「序列」页签把若干 rpc 方法组织成一条调用序列,一次触发依序执行:
-
-- 在服务页展开方法,点「+ 加入序列」把该方法连同当前入参快照追加为一步;同一方法可重复加入(各带独立入参),序列内可上下调序、移除。
-- 每步入参沿用表单 / JSON 双模式编辑,与单方法调用一致;步骤默认折叠,展开后可编辑。
-- 每步可配「Headers 覆盖」:运行时按 key 合并于全局 `runner.metadata` 之上,同名 key 步级优先、异 key 追加。
-- 流接收上限:每步可配「最大消息数」(缺省 100,`0` = 不限);收满即自动结束该流步骤(成功)并推进下一步。
-- 每步可配断言:对该步输出的路径(`data.id`、`chunks[i].data.x`、`count`、`dropped`、`durationMs`)做 `eq` / `neq` / `contains` / `exists` / `notExists` / `lt` / `gt` 判定;断言失败与调用报错一样中止整条,并在报告里点名。
-- 数据管道:后步入参里写 `{{stepN.path}}` 引用第 N 步的响应,如 `{{step0.data.token}}`、`{{step0.chunks[1].data.id}}`(服务端流按 chunk 索引)。占位符独占整个值时保留原始 JSON 类型,嵌在字符串中则做拼接;取不到值该步失败并中止整条。前向/自引用在编辑时即标红。
-- 服务端流步骤在自然结束或点「结束并继续」后推进下一步;任意时刻可点「停止」中止整条。
-- 任一步失败(gRPC 错误 / 占位符取空 / 断言不通过)即中止,后续不执行;启动前整体校验所有步的方法是否仍存在,有失效步则不启动并点名。
-- 序列按全量服务列表运行:工作台处于单文件作用域时,先点顶栏「来源」标识清除(见「接口来源」)。
-- 运行报告逐步展示状态、耗时与响应体(流为各 chunk),可整段复制。
-- 命名序列持久化到工作区 `.proto-utils/sequences.json`(进版本库、可团队共享),支持保存 / 加载 / 删除;未打开工作区时持久化不可用,但运行不受影响。写入经临时文件 + rename 原子落盘并串行排队;损坏文件备份旁置并重置空态,错误指明备份名(0.3.91)。
-
-工作台依赖的设置:
-
-| 配置项 | 默认值 | 作用 |
-| --- | --- | --- |
-| `protoUtils.runner.protoDir` | `""` | proto 目录,**必须指向 .proto 文件所在目录本身**(import 相对它解析,指到父目录会导致跨文件类型解析失败);空 = 工作区根;相对路径相对 workspace folder 解析。**显式配置后,代码生成也只扫描该目录**(不再扫工作区) |
-| `protoUtils.runner.tls` | `false` | 是否使用 TLS 通道(默认明文) |
-| `protoUtils.runner.tlsRootCert` | `""` | 根证书 PEM 路径;空 = 系统默认 CA;相对路径相对 workspace folder 解析 |
-| `protoUtils.runner.tlsClientCert` | `""` | 客户端证书 PEM 路径(双向 TLS;须与 `tlsClientKey` 成对配置) |
-| `protoUtils.runner.tlsClientKey` | `""` | 客户端私钥 PEM 路径(双向 TLS;须与 `tlsClientCert` 成对配置) |
-| `protoUtils.runner.metadata` | `[]` | 每次调用默认携带的请求头,一行一条 `"Key: Value"`;工作台 Headers 编辑器可在每次调用前增删 |
-| `protoUtils.runner.timeoutMs` | `15000` | 一元调用超时(毫秒),走 grpc deadline;`0` = 不限。服务端流始终不限时 |
-| `protoUtils.runner.connProbeIntervalMs` | `5000` | 连接自动探测间隔(毫秒);`0` = 关闭周期自动探测(仅打开/刷新/地址改动时探测) |
-
-#### TLS、请求头与超时
-
-- **TLS**:开启 `runner.tls` 后按 `createSsl` 语义建通道——只配 `tlsRootCert` 为单向 TLS;再成对配置 `tlsClientCert`/`tlsClientKey` 为双向 TLS(只给一个会在调用时报错)。PEM 路径支持绝对路径或相对 workspace folder。
-- **请求头(metadata)**:`runner.metadata` 里的条目作为每个方法 Headers 编辑器的初始值;在编辑器里增删改只影响后续调用,不回写设置。空 key 的行会被丢弃。
-- **超时**:一元调用在 `timeoutMs` 后未响应即返回 `DEADLINE_EXCEEDED`(0 = 不限);服务端流不受此限,可随时手动取消。
-- **int64 往返**:`int64`/`uint64`/`sint64`/`fixed64`/`sfixed64` 字段以字符串往返(表单用文本输入,响应里也是字符串),避免超过 2^53 的数值被截断;请求侧直接填十进制字符串即可。32 位整型仍为数字。
-
-**从 rpc_runner 迁移**:把 `rpc.config.json` 里的 `protoDir` 值抄到上述 VS Code 设置,`server` 值点击工作台顶栏的服务器地址原地填入(settings.json 里残留的老 `protoUtils.runner.server` 也仍作初始默认生效)。`port` 与 `generatedDir` 已删除(不再有 HTTP 服务与 proto-loader-gen-types 生成)。工作台与 gRPC 依赖(@grpc/grpc-js)采用懒加载,只在首次打开工作台时载入,不影响编辑功能激活速度。
-
-修改 `protoUtils.runner.*` 设置后,下一次调用/刷新即按新配置执行,无需重开工作台(0.3.44 起)。服务器地址自 0.3.75 起不再是配置项:点击工作台顶栏地址原地编辑,下一次调用/探测立即生效并按工作区记住。
-
-## 配置
-
-在 VS Code 设置中搜索 `Proto Utils`，或在工作区的 `.vscode/settings.json` 中配置 `protoUtils.codeGen.*`。
-
-| 配置项 | 类型与可选值 | 默认值 | 作用 |
+| 设置 | 类型与选项 | 缺省 | 用途 |
 | --- | --- | --- | --- |
-| `protoUtils.codeGen.outputDir` | `string` | `"generated"` | 输出目录，相对于工作区根目录 |
-| `protoUtils.codeGen.enumStyle` | `"enum"` \| `"union"` | `"enum"` | 将 Proto enum 生成为 TypeScript enum 或字符串字面量联合类型 |
-| `protoUtils.codeGen.optionalMessageFields` | `boolean` | `true` | 是否为非 repeated 的 message 类型字段添加 `?` |
-| `protoUtils.codeGen.optionalScalarFields` | `boolean` | `false` | 是否为标量字段添加 `?` |
-| `protoUtils.codeGen.fieldNaming` | `"camelCase"` \| `"preserve"` | `"camelCase"` | 将字段名转换为 camelCase，或保留 Proto 原始名称 |
-| `protoUtils.codeGen.pathMapping` | `"file"` \| `"package"` | `"file"` | 输出路径映射:相对 proto 公共根镜像目录结构,或按 package 语句 |
-| `protoUtils.codeGen.importExtension` | `"ts"` \| `"none"` | `"ts"` | 生成的 import 路径是否带 `.ts` 后缀 |
-| `protoUtils.codeGen.oneofStyle` | `"optional"` \| `"union"` | `"optional"` | 将 oneof 生成为可选字段或互斥联合类型 |
-| `protoUtils.codeGen.int64Style` | `"number"` \| `"bigint"` \| `"string"` | `"number"` | 64 位整数类型(int64/uint64/sint64/fixed64/sfixed64)的 TypeScript 映射 |
-| `protoUtils.scan.excludeDirs` | `string[]` | `[]` | 扫描 proto 时额外跳过的目录(runner 与代码生成共用);条目为目录名、workspace 相对路径或绝对路径 |
-
-示例配置：
-
-```json
-{
-  "protoUtils.codeGen.outputDir": "src/generated",
-  "protoUtils.codeGen.enumStyle": "union",
-  "protoUtils.codeGen.optionalMessageFields": true,
-  "protoUtils.codeGen.optionalScalarFields": false,
-  "protoUtils.codeGen.fieldNaming": "camelCase",
-  "protoUtils.codeGen.pathMapping": "file",
-  "protoUtils.codeGen.importExtension": "ts",
-  "protoUtils.codeGen.oneofStyle": "union",
-  "protoUtils.scan.excludeDirs": ["third_party"]
-}
-```
+| `protoUtils.codeGen.outputDir` | `string` | `"generated"` | 输出目录,工作区相对 |
+| `protoUtils.codeGen.enumStyle` | `"enum"` \| `"union"` | `"enum"` | TS enum 或字符串字面量联合 |
+| `protoUtils.codeGen.optionalMessageFields` | `boolean` | `true` | 非 repeated message 字段加 `?` |
+| `protoUtils.codeGen.optionalScalarFields` | `boolean` | `false` | 标量字段加 `?` |
+| `protoUtils.codeGen.fieldNaming` | `"camelCase"` \| `"preserve"` | `"camelCase"` | 字段名转换 |
+| `protoUtils.codeGen.pathMapping` | `"file"` \| `"package"` | `"file"` | 镜像 proto 目录,或按 package 语句 |
+| `protoUtils.codeGen.importExtension` | `"ts"` \| `"none"` | `"ts"` | 生成 import 是否带 `.ts` 后缀 |
+| `protoUtils.codeGen.oneofStyle` | `"optional"` \| `"union"` | `"optional"` | 可选字段或判别联合 |
+| `protoUtils.codeGen.int64Style` | `"number"` \| `"bigint"` \| `"string"` | `"number"` | 64 位整型的 TS 映射 |
+| `protoUtils.scan.excludeDirs` | `string[]` | `[]` | 额外跳过目录(runner + codegen 共用);目录名、工作区相对或绝对路径 |
 
 ### 输出路径映射
 
-默认 `"file"` 模式:先取所有 proto 文件的最长公共目录作为根,输出保留相对该根的目录结构。proto 全部平级时输出就是平铺:
+`"file"`(缺省)相对所有 proto 的最长公共目录镜像子目录(全平铺时输出平铺);`"package"` 把 `package my.service;` 映射为 `<outputDir>/my/service.ts`;无 package 回退 `"file"`。
 
 ```text
-protos/user.proto                    → <outputDir>/user.ts            (所有 proto 平级位于 protos/)
-protos/account/admin/x.proto         → <outputDir>/account/admin/x.ts  (公共根为 protos/ 时保留子结构)
+protos/user.proto            → <outputDir>/user.ts
+protos/account/admin/x.proto → <outputDir>/account/admin/x.ts
 ```
-
-使用 `"package"` 时，插件根据 package 语句生成路径：
-
-```proto
-package my.service;
-```
-
-对应：
-
-```text
-<outputDir>/my/service.ts
-```
-
-如果文件没有 package，则回退到 `"file"` 模式的路径规则。
 
 ## 类型映射
 
 | Proto3 类型 | TypeScript 类型 |
 | --- | --- |
-| `double`、`float` | `number` |
-| 各种 32 位整数类型(`int32`、`uint32`、`sint32`、`fixed32`、`sfixed32`) | `number` |
-| 各种 64 位整数类型(`int64`、`uint64`、`sint64`、`fixed64`、`sfixed64`) | `number`(默认;由 `protoUtils.codeGen.int64Style` 决定,可为 `bigint` 或 `string`) |
+| `double`, `float` | `number` |
+| 32 位整型(`int32`, `uint32`, `sint32`, `fixed32`, `sfixed32`) | `number` |
+| 64 位整型(`int64`, `uint64`, `sint64`, `fixed64`, `sfixed64`) | `number`(缺省;`codeGen.int64Style` → `bigint` / `string`) |
 | `bool` | `boolean` |
 | `string` | `string` |
 | `bytes` | `Uint8Array` |
 | `repeated T` | `T[]` |
 | `map<K, V>` | `Record<K, V>` |
 | `message` | `interface` |
-| `enum` | `enum` 或字符串字面量联合类型 |
-| `service` | `<Name>Client` 调用接口(见「service 生成客户端调用接口」) |
+| `enum` | `enum` 或字符串字面量联合 |
+| `service` | `<Name>Client` 调用接口 |
+
+---
+
+[变更日志](https://github.com/gp5251/proto_utils/blob/main/docs/CHANGELOG.md) · [Spec](https://github.com/gp5251/proto_utils/blob/main/SPEC.md) · [ADR](https://github.com/gp5251/proto_utils/tree/main/docs/adr) · [English](https://github.com/gp5251/proto_utils/blob/main/README.md)
