@@ -3,6 +3,10 @@
 按版本倒序；条目源自 git 提交主题（feat/fix/docs），0.3.59 之前的历史见 `git log`。
 功能说明见 [README](../README.md) / [中文 README](../README.zh-CN.md)；设计决策见 [docs/adr](adr/)。
 
+## 0.3.94
+
+- fix: 大仓下 ▶ 调用 CodeLens 消失——工作台 schema 构建的类型解析原是 O(候选名×文件数×类型数) 同步线性扫（autoshop 87 文件/480 方法实测单次 load ~7s），扩展宿主主线程被占死、CodeLens 请求饿死、宿主反复判无响应重启。findTypeDef 改 per-load Map 索引（fqn/短名 first-wins 语义逐字保留），message 字段展开按 (fqn, 剩余深度) 记忆化；registry.load 走异步分块加载（解析与 schema 构建每 8 文件让出事件循环），同步导出契约不变。同目录实测 7005ms→~350ms、最大同步块 ~150ms；新增性能回归与语义等价锁测试。
+
 ## 0.3.93
 
 - fix: 配置的 protoDir 在磁盘上不存在（或不是目录）时回退工作区根——resolveRunnerConfig 注入存在性检查，扫描根同步回退（protoDirExplicit=false）；工作台每次加载现查，目录补建后自动纠正。

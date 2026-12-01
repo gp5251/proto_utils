@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { l10n } from 'vscode';
 import { FieldInfo, ServiceInfo } from './core/types';
-import { clearServiceFileCache, loadProtoDefinitions, scanProtoFiles } from './core/protoLoader';
+import { clearServiceFileCache, loadProtoDefinitionsAsync, scanProtoFiles } from './core/protoLoader';
 import { EMPTY_SCAN_EXCLUDES, isInsideDir, ScanExcludes } from './config';
 import { flattenSchemaRows, SchemaRow } from './utils/schemaRows';
 
@@ -147,7 +147,7 @@ export class ServiceRegistry {
       protoFiles = scanProtoFiles(protoDir, this.excludes);
     }
 
-    const result = loadProtoDefinitions(protoFiles, protoDir);
+    const result = await loadProtoDefinitionsAsync(protoFiles, protoDir);
     const scopedImportHint = this.scoped && result.errors.some((e) => e.includes('ENOENT'))
       ? [l10n.t('Cross-directory import failed. Configure protoUtils.runner.protoDir to the import root, then click Refresh.')]
       : [];

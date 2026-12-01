@@ -48,31 +48,78 @@ export interface ProtoLoadResult {
 }
 
 export function loadProtoDefinitions(protoFiles: string[], protoDir: string): ProtoLoadResult {
-  if (protoFiles.length === 0) return { services: [], errors: [] };
-
-  const allPkgDefs: protoLoader.PackageDefinition[] = [];
-  const errors: string[] = [];
-  for (const file of protoFiles) {
-    try {
-      const def = getPackageDefinition(file, protoDir);
-      allPkgDefs.push(def);
-    } catch (e: unknown) {
-      const err = e as Error;
-      errors.push(`${file}: ${err.message || String(e)}`);
-    }
-  }
-
+  const { allPkgDefs, errors, comments } = prepareLoad(protoFiles, protoDir);
   if (allPkgDefs.length === 0) return { services: [], errors };
 
-  // 注释索引随本次文件集现建:模块级缓存会在 protoDir 切换/测试间串污染
-  const comments = buildProtoCommentIndex(protoFiles);
   const serviceMap = new Map<string, ServiceInfo>();
-
   for (const pkgDef of allPkgDefs) {
     extractServices(pkgDef, serviceMap, allPkgDefs, comments);
   }
 
   return { services: Array.from(serviceMap.values()), errors };
+}
+
+/**
+ * 异步分块版(0.3.94):registry.load 专用。每 CHUNK 个文件让出一次事件循环,
+ * 大仓下 schema 构建不再一次性占死扩展宿主主线程——CodeLens/hover 请求能插队,
+ * ▶ 调用按钮不会因宿主无响应而饿死(0.3.93 autoshop 现场:单次 load ~7s 同步块)。
+ * 同步导出 loadProtoDefinitions 契约不变(测试/既有调用方仍走同步路径)。
+ */
+export async function loadProtoDefinitionsAsync(protoFiles: string[], protoDir: string): Promise<ProtoLoadResult> {
+  const CHUNK = 8;
+  const allPkgDefs: protoLoader.PackageDefinition[] = [];
+  const errors: string[] = [];
+  // 解析也分块:冷缓存下 87 个 loadSync 曾是 ~1.5s 的单一同步块(0.3.93 现场基线),
+  // 与 schema 构建一样会让 CodeLens 饿死;每 CHUNK 个文件让出一次事件循环。
+  for (let i = 0; i < protoFiles.length; i++) {
+    loadOne(protoFiles[i], protoDir, allPkgDefs, errors);
+    if ((i + 1) % CHUNK === 0) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+  }
+  if (allPkgDefs.length === 0) return { services: [], errors };
+
+  const comments = buildProtoCommentIndex(protoFiles);
+  const serviceMap = new Map<string, ServiceInfo>();
+  for (let i = 0; i < allPkgDefs.length; i++) {
+    extractServices(allPkgDefs[i], serviceMap, allPkgDefs, comments);
+    if ((i + 1) % CHUNK === 0) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+  }
+
+  return { services: Array.from(serviceMap.values()), errors };
+}
+
+/** 逐文件 loadSync + 注释索引:同步/异步两条加载路径共用。 */
+function prepareLoad(
+  protoFiles: string[],
+  protoDir: string,
+): { allPkgDefs: protoLoader.PackageDefinition[]; errors: string[]; comments: ProtoCommentIndex } {
+  const allPkgDefs: protoLoader.PackageDefinition[] = [];
+  const errors: string[] = [];
+  const emptyComments: ProtoCommentIndex = { fieldComments: new Map(), enumValueComments: new Map() };
+  if (protoFiles.length === 0) return { allPkgDefs, errors, comments: emptyComments };
+  for (const file of protoFiles) {
+    loadOne(file, protoDir, allPkgDefs, errors);
+  }
+  // 注释索引随本次文件集现建:模块级缓存会在 protoDir 切换/测试间串污染
+  const comments = allPkgDefs.length > 0 ? buildProtoCommentIndex(protoFiles) : emptyComments;
+  return { allPkgDefs, errors, comments };
+}
+
+function loadOne(
+  file: string,
+  protoDir: string,
+  allPkgDefs: protoLoader.PackageDefinition[],
+  errors: string[],
+): void {
+  try {
+    allPkgDefs.push(getPackageDefinition(file, protoDir));
+  } catch (e: unknown) {
+    const err = e as Error;
+    errors.push(`${file}: ${err.message || String(e)}`);
+  }
 }
 
 /**
@@ -272,6 +319,11 @@ function extractMessageFields(
   const resolved = findTypeDef(allPkgDefs, typeName, 'Protocol Buffer 3 DescriptorProto', scopeHint);
   if (!resolved) return [];
 
+  const memo = fieldsMemoFor(allPkgDefs);
+  const memoKey = `${resolved.fqn}|${maxDepth - depth}`;
+  const cached = memo.get(memoKey);
+  if (cached) return cached;
+
   const type = resolved.def.type as Record<string, unknown>;
   if (!type || !Array.isArray(type.field)) return [];
 
@@ -313,6 +365,7 @@ function extractMessageFields(
     fields.push(fieldInfo);
   }
 
+  memo.set(memoKey, fields);
   return fields;
 }
 
@@ -321,6 +374,10 @@ function extractMessageFields(
  * 按 protobuf 作用域外扩语义解析:绝对名(.)只精确匹配;相对名从 scopeHint
  * (容器 message 或 service 所在包)逐层外扩精确匹配;最后退回短名 endsWith
  * (历史行为,兼容 req/res 类型与 service 不同包)。
+ *
+ * 0.3.94 性能:候选键改查 per-load Map 索引(O(1)),不再对每个字段引用线性扫
+ * 全部文件的全部类型表。索引 first-wins 与原「文件序 × 表内序首中」逐字等价;
+ * 索引与记忆化都挂在本次 load 的 allPkgDefs 数组上(WeakMap),不跨 load 存活。
  */
 function findTypeDef(
   allPkgDefs: protoLoader.PackageDefinition[],
@@ -345,29 +402,67 @@ function findTypeDef(
     tryKeys.push(bare);
   }
 
+  const index = typeIndexFor(allPkgDefs, format);
   for (const want of tryKeys) {
-    for (const pkgDef of allPkgDefs) {
-      for (const [key, val] of Object.entries(pkgDef as Record<string, unknown>)) {
-        if (key !== want) continue;
-        const v = val as Record<string, unknown>;
-        if (v.format === format && v.type) {
-          return { def: v, fqn: want };
-        }
-      }
-    }
+    const hit = index.byFqn.get(want);
+    if (hit) return hit;
   }
+  return index.byShort.get(shortName) ?? null;
+}
 
+interface TypeIndex {
+  byFqn: Map<string, { def: Record<string, unknown>; fqn: string }>;
+  byShort: Map<string, { def: Record<string, unknown>; fqn: string }>;
+}
+
+const typeIndexCache = new WeakMap<protoLoader.PackageDefinition[], Map<string, TypeIndex>>();
+
+/** 按 format 惰性建索引:同 fqn/同短名首中者胜,复刻原线性扫的首中语义。 */
+function typeIndexFor(
+  allPkgDefs: protoLoader.PackageDefinition[],
+  format: string,
+): TypeIndex {
+  let perFormat = typeIndexCache.get(allPkgDefs);
+  if (!perFormat) {
+    perFormat = new Map();
+    typeIndexCache.set(allPkgDefs, perFormat);
+  }
+  const existing = perFormat.get(format);
+  if (existing) return existing;
+
+  const byFqn = new Map<string, { def: Record<string, unknown>; fqn: string }>();
+  const byShort = new Map<string, { def: Record<string, unknown>; fqn: string }>();
   for (const pkgDef of allPkgDefs) {
     for (const [key, val] of Object.entries(pkgDef as Record<string, unknown>)) {
-      if (key === shortName || key.endsWith('.' + shortName)) {
-        const v = val as Record<string, unknown>;
-        if (v.format === format && v.type) {
-          return { def: v, fqn: key };
-        }
-      }
+      const v = val as Record<string, unknown>;
+      if (v.format !== format || !v.type) continue;
+      const point = { def: v, fqn: key };
+      if (!byFqn.has(key)) byFqn.set(key, point);
+      const short = key.split('.').pop() || key;
+      if (!byShort.has(short)) byShort.set(short, point);
     }
   }
-  return null;
+  const index: TypeIndex = { byFqn, byShort };
+  perFormat.set(format, index);
+  return index;
+}
+
+/**
+ * 0.3.94 性能:message 字段展开按 (fqn, 剩余深度预算) 记忆化——480 个方法共享
+ * 同一批 message 的展开结果,不再每方法重复递归解析。键含剩余预算:环状引用
+ * (A→B→A)仍按 maxDepth 截断,语义与逐次递归逐字等价。
+ * 返回的 FieldInfo[] 为共享只读 schema:消费方(formMapping/schemaRows/序列化)
+ * 只读不改;缓存挂在本次 load 的 allPkgDefs 上,文件变更后的新 load 自然重建。
+ */
+const fieldsMemoCache = new WeakMap<protoLoader.PackageDefinition[], Map<string, FieldInfo[]>>();
+
+function fieldsMemoFor(allPkgDefs: protoLoader.PackageDefinition[]): Map<string, FieldInfo[]> {
+  let memo = fieldsMemoCache.get(allPkgDefs);
+  if (!memo) {
+    memo = new Map();
+    fieldsMemoCache.set(allPkgDefs, memo);
+  }
+  return memo;
 }
 
 function extractEnumValues(
