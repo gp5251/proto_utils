@@ -3,6 +3,10 @@
 按版本倒序；条目源自 git 提交主题（feat/fix/docs），0.3.59 之前的历史见 `git log`。
 功能说明见 [README](../README.md) / [中文 README](../README.zh-CN.md)；设计决策见 [docs/adr](adr/)。
 
+## 0.3.95
+
+- fix: `number[]`（repeated 数字）表单输入误用 `type="number"`——浏览器值 sanitize 剥掉方括号/逗号，粘贴 `[1,2,3]` 落成 `123`，数组文本到不了解析层（formParser/validateFormValues 的 repeated 槽位本就收 JSON 数组字符串）。服务页与序列步表单的 repeated 数字改文本框并带 `[1, 2, 3]` 示例占位；单值数字保留 number 框。新增回归锚点测试。
+
 ## 0.3.94
 
 - fix: 大仓下 ▶ 调用 CodeLens 消失——工作台 schema 构建的类型解析原是 O(候选名×文件数×类型数) 同步线性扫（autoshop 87 文件/480 方法实测单次 load ~7s），扩展宿主主线程被占死、CodeLens 请求饿死、宿主反复判无响应重启。findTypeDef 改 per-load Map 索引（fqn/短名 first-wins 语义逐字保留），message 字段展开按 (fqn, 剩余深度) 记忆化；registry.load 走异步分块加载（解析与 schema 构建每 8 文件让出事件循环），同步导出契约不变。同目录实测 7005ms→~350ms、最大同步块 ~150ms；新增性能回归与语义等价锁测试。

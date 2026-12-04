@@ -780,7 +780,17 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
                               title="${S.bytesHint}"
                             >
                           </template>
-                          <template x-if="row.field.protoType !== 'TYPE_BOOL' && row.field.protoType !== 'TYPE_ENUM' && row.field.protoType !== 'TYPE_MESSAGE' && row.field.protoType !== 'TYPE_BYTES' && row.field.type === 'number'">
+                          <!-- 0.3.95:repeated 数字(number[])走文本框收 JSON 数组("[1,2,3]");
+                               type="number" 的浏览器 sanitize 会剥掉方括号/逗号([1,2,3]→123),数组到不了解析层 -->
+                          <template x-if="row.field.protoType !== 'TYPE_BOOL' && row.field.protoType !== 'TYPE_ENUM' && row.field.protoType !== 'TYPE_MESSAGE' && row.field.protoType !== 'TYPE_BYTES' && row.field.type === 'number' && row.field.label === 'repeated'">
+                            <input
+                              type="text"
+                              :value="getFieldValue(methodKey(svcId(svc), m.name), row.path)"
+                              @input="setFieldValue(methodKey(svcId(svc), m.name), row.path, $event.target.value)"
+                              placeholder="[1, 2, 3]"
+                            >
+                          </template>
+                          <template x-if="row.field.protoType !== 'TYPE_BOOL' && row.field.protoType !== 'TYPE_ENUM' && row.field.protoType !== 'TYPE_MESSAGE' && row.field.protoType !== 'TYPE_BYTES' && row.field.type === 'number' && row.field.label !== 'repeated'">
                             <input
                               type="number"
                               :value="getFieldValue(methodKey(svcId(svc), m.name), row.path)"
@@ -1266,7 +1276,11 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
                       <template x-if="row.field.protoType === 'TYPE_BYTES'">
                         <input type="text" :value="getFieldValue(step.id, row.path)" @input="setFieldValue(step.id, row.path, $event.target.value)" placeholder="${S.bytesHint}" title="${S.bytesHint}">
                       </template>
-                      <template x-if="row.field.protoType !== 'TYPE_BOOL' && row.field.protoType !== 'TYPE_ENUM' && row.field.protoType !== 'TYPE_MESSAGE' && row.field.protoType !== 'TYPE_BYTES' && row.field.type === 'number'">
+                      <!-- 0.3.95:与服务页同约——repeated 数字走文本框收 JSON 数组,number 框 sanitize 吞数组语法 -->
+                      <template x-if="row.field.protoType !== 'TYPE_BOOL' && row.field.protoType !== 'TYPE_ENUM' && row.field.protoType !== 'TYPE_MESSAGE' && row.field.protoType !== 'TYPE_BYTES' && row.field.type === 'number' && row.field.label === 'repeated'">
+                        <input type="text" :value="getFieldValue(step.id, row.path)" @input="setFieldValue(step.id, row.path, $event.target.value)" placeholder="[1, 2, 3]">
+                      </template>
+                      <template x-if="row.field.protoType !== 'TYPE_BOOL' && row.field.protoType !== 'TYPE_ENUM' && row.field.protoType !== 'TYPE_MESSAGE' && row.field.protoType !== 'TYPE_BYTES' && row.field.type === 'number' && row.field.label !== 'repeated'">
                         <input type="number" :value="getFieldValue(step.id, row.path)" @input="setFieldValue(step.id, row.path, $event.target.value)">
                       </template>
                       <template x-if="row.field.protoType !== 'TYPE_BOOL' && row.field.protoType !== 'TYPE_ENUM' && row.field.protoType !== 'TYPE_MESSAGE' && row.field.protoType !== 'TYPE_BYTES' && row.field.type !== 'number'">

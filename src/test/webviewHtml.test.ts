@@ -476,3 +476,28 @@ test('流接收设置独立成盒(0.3.92):消息数与请求参数区一眼可�
   assert.ok(zh['Stream receive'], 'zh 包缺流接收标题');
   assert.ok(zh['Auto-stops at limit · 0 = unlimited'], 'zh 包缺流接收提示');
 });
+
+test('repeated 数字表单输入(0.3.95):number[] 走文本框收 JSON 数组,number 框 sanitize 吞 [1,2,3] 成 123', () => {
+  // 根因回归:type="number" 的浏览器值 sanitize 会剥掉 [ , ](实测 insertText "[1,2,3]" → "123"),
+  // 数组文本永远到不了 formParser/validateFormValues 的 repeated 槽位(JSON 数组字符串)。
+  const html = render();
+  // 单值数字输入框分支必须排除 repeated(服务页 + 序列各一处)
+  assert.equal(
+    html.match(/row\.field\.type === 'number' && row\.field\.label !== 'repeated'/g)?.length,
+    2,
+    '服务页与序列的 number 输入分支须排除 repeated',
+  );
+  for (const m of html.matchAll(/<template x-if="[^"]*row\.field\.label !== 'repeated'">\s*<input\s+type="(\w+)"/g)) {
+    assert.equal(m[1], 'number', '单值数字仍须 number 输入框');
+  }
+  // repeated 数字独立文本框分支(服务页 + 序列各一处),带数组示例占位
+  assert.equal(
+    html.match(/row\.field\.type === 'number' && row\.field\.label === 'repeated'/g)?.length,
+    2,
+    '服务页与序列缺 repeated 数字文本框分支',
+  );
+  assert.equal(html.match(/placeholder="\[1, 2, 3\]"/g)?.length, 2, 'repeated 数字框须带数组示例占位');
+  for (const m of html.matchAll(/<template x-if="[^"]*row\.field\.label === 'repeated'">\s*<input\s+type="(\w+)"/g)) {
+    assert.equal(m[1], 'text', 'repeated 数字输入必须 type=text,否则数组语法被 sanitize 吞掉');
+  }
+});
