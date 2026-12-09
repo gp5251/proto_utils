@@ -187,7 +187,3 @@ protos/account/admin/x.proto → <outputDir>/account/admin/x.ts
 | `message` | `interface` |
 | `enum` | `enum` 或字符串字面量联合 |
 | `service` | `<Name>Client` 调用接口 |
-
----
-
-[变更日志](https://github.com/gp5251/proto_utils/blob/main/docs/CHANGELOG.md) · [Spec](https://github.com/gp5251/proto_utils/blob/main/SPEC.md) · [ADR](https://github.com/gp5251/proto_utils/tree/main/docs/adr) · [English](https://github.com/gp5251/proto_utils/blob/main/README.md)

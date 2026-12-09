@@ -187,7 +187,3 @@ protos/account/admin/x.proto → <outputDir>/account/admin/x.ts
 | `message` | `interface` |
 | `enum` | `enum` or string-literal union |
 | `service` | `<Name>Client` call interface |
-
----
-
-[Changelog](https://github.com/gp5251/proto_utils/blob/main/docs/CHANGELOG.md) · [Spec](https://github.com/gp5251/proto_utils/blob/main/SPEC.md) · [ADRs](https://github.com/gp5251/proto_utils/tree/main/docs/adr) · [中文文档](https://github.com/gp5251/proto_utils/blob/main/README.zh-CN.md)
