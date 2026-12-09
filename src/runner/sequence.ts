@@ -40,8 +40,8 @@ export type SequenceEvent =
   | { type: 'stepAssertions'; index: number; results: AssertionResult[] }
   /** 0.3.91 运行前配置/首载抛错:可见通知 + aborted,避免缺 end 致 webview seqRunning 永真。 */
   | { type: 'runError'; message: string }
-  /** 整条结束:completed=全成功,aborted=某步失败中止,stopped=用户停止。 */
-  | { type: 'end'; status: 'completed' | 'aborted' | 'stopped' };
+  /** 整条结束:completed=全成功,aborted=某步失败中止,stopped=用户停止。quiet=前端不再弹结束通知(具体原因已由前一个事件给出)。 */
+  | { type: 'end'; status: 'completed' | 'aborted' | 'stopped'; quiet?: boolean };
 
 export interface SequenceRunnerDeps {
   runner: CallRunner;
@@ -148,18 +148,39 @@ export class SequenceRunner {
       });
       if (missing.length > 0) {
         this.deps.onEvent({ type: 'validationFailed', missing });
-        this.deps.onEvent({ type: 'end', status: 'aborted' });
+        // quiet:失效步清单已由 validationFailed 弹给用户,前端不得再用笼统的「序列已中止」覆盖
+        this.deps.onEvent({ type: 'end', status: 'aborted', quiet: true });
         return;
       }
     } catch (err) {
       this.deps.onEvent({ type: 'runError', message: err instanceof Error ? err.message : String(err) });
-      this.deps.onEvent({ type: 'end', status: 'aborted' });
+      // quiet:具体报错文本已由 runError 弹给用户
+      this.deps.onEvent({ type: 'end', status: 'aborted', quiet: true });
       return;
     }
 
     for (let i = 0; i < seq.steps.length; i++) {
       if (this.stopped) break;
       const step = seq.steps[i];
+
+      // 0.3.96(P0-4):运行中 proto 变更(方法被删/改名)时不再盲发请求——每步重校验一次。
+      // registry.load 自带缓存,仅在 invalidate 之后才会重解析一次,热路径无额外开销。
+      try {
+        const { services } = await this.deps.registry.load(cfg.protoDir);
+        if (!methodExists(services, step.service, step.method)) {
+          this.deps.onEvent({
+            type: 'stepFailed',
+            index: i,
+            error: `Method "${step.method}" no longer exists on service "${step.service}" — the proto files changed while the sequence was running`,
+          });
+          this.deps.onEvent({ type: 'end', status: 'aborted' });
+          return;
+        }
+      } catch (err) {
+        this.deps.onEvent({ type: 'stepFailed', index: i, error: errText(err) });
+        this.deps.onEvent({ type: 'end', status: 'aborted' });
+        return;
+      }
 
       let values: Record<string, unknown>;
       try {

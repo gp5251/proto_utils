@@ -108,7 +108,15 @@ export class Environments {
     } catch (err) {
       if (!isNotFound(err)) throw err;
       await this.fs.mkdir(path.dirname(this.filePath));
-      await this.fs.writeFile(this.filePath, JSON.stringify(TEMPLATE, null, 2) + '\n');
+      // 0.3.96(P2-19):tmp + rename 原子落盘——此前直写正式路径,中途崩溃会留下半截 environments.json
+      const tmp = `${this.filePath}.tmp-${process.pid}-${Date.now()}`;
+      try {
+        await this.fs.writeFile(tmp, JSON.stringify(TEMPLATE, null, 2) + '\n');
+        await this.fs.rename(tmp, this.filePath);
+      } catch (writeErr) {
+        await this.fs.unlink?.(tmp).catch(() => undefined);
+        throw writeErr;
+      }
       await this.reload();
     }
     return this.filePath;

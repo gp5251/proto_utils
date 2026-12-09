@@ -3,6 +3,16 @@
 按版本倒序；条目源自 git 提交主题（feat/fix/docs），0.3.59 之前的历史见 `git log`。
 功能说明见 [README](../README.md) / [中文 README](../README.zh-CN.md)；设计决策见 [docs/adr](adr/)。
 
+## 0.3.96
+
+- fix: RPC 工作台 UI/交互审计十九项修复，分五批：
+  - 通知与文案：序列具体失败原因不再被紧随的 `end` 覆盖（`end` 加 `quiet`）；`seqRunError` 占位符 `{0}` 改 `{message}`（此前错误信息被吞成空串）；统一 `msg()` 与 `boot.strings` 的 i18n key 契约（中文界面下校验/占位符文案不再回落英文），硬编码中文改走 `msg()`；`config` 消息下发 `metadata`，webview 重建未手工编辑过的 headers（服务页与序列口径不再劈叉）。
+  - 运行期竞争与探测：proto watcher 热重载在序列运行中只失效缓存、延后到收尾补跑，引擎每步重校验方法存在（不再中途换掉服务列表报「方法不存在」）；`connState` 新增 `reason`，TLS/凭据配置错不再被压成「Server unreachable」且永久禁发，真实错误从调用面报出。
+  - 结果与历史可信度：`loadError` 无条件停 loading（旧列表与错误卡并存）；流报错保留已收到的 headers/trailers；复制序列报告点明被有界窗口挤出的早期消息条数；用户取消的流记 `cancelled` 第三态（不再冒充成功）；JSON 里 `null` = 清空该字段（键缺失仍是保留现值）并在 JSON 页说明；步级 metadata 不再在步方法失效时回落成全局配置并被持久化。
+  - 视觉与可访问性：服务名不再被强制大写（uppercase 只留给真正的分区标题）；全局 input 重置包进 `:where()` 降到零特异度，`.server-edit`/`.seq-name`/`.seq-maxmsgs-input` 的紧凑样式真正生效；长标识符补 `min-width:0`/`overflow-wrap`、`.stream-tree` 补 `overflow-x`；`server-addr` 补 Space、序列报告树行键盘可达、纯图标 × 按钮补 title/aria-label、`backToTop` 尊重 reduced-motion。
+  - 边界与健壮性：探测加序号守卫（过期结果不覆盖新地址状态点）；非法序列补 `end` 复位运行按钮；`dispose()` 先断开 host 再停序列；`dispatch` 整体兜底 + `setEnvironment` 失败可见通知；损坏备份失败如实报错、落盘失败清理临时文件、`environments.ensureFile` 走 tmp+rename；一元步进行中点停止立即解除「正在停止…」。
+- refactor: 设计债清理——模板静态内联样式清零（守卫升级为全文件）、死 CSS `.headers-fold*` 与模板死类删除、投影色收敛为 `--shadow` token。
+
 ## 0.3.95
 
 - fix: `number[]`（repeated 数字）表单输入误用 `type="number"`——浏览器值 sanitize 剥掉方括号/逗号，粘贴 `[1,2,3]` 落成 `123`，数组文本到不了解析层（formParser/validateFormValues 的 repeated 槽位本就收 JSON 数组字符串）。服务页与序列步表单的 repeated 数字改文本框并带 `[1, 2, 3]` 示例占位；单值数字保留 number 框。新增回归锚点测试。

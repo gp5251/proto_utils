@@ -1,5 +1,6 @@
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import * as vscode from 'vscode';
 import {
   WorkbenchSession,
   WorkbenchHost,
@@ -11,6 +12,11 @@ import { CallRunner, CallResultPayload } from '../runner/callHandler';
 import { ServicesPayload } from '../runner/serviceRegistry';
 import { StreamHandlers } from '../runner/core/types';
 import type { SequenceStore, Sequence } from '../runner/sequenceStore';
+
+/** vscode 走 scripts/vscodeStub.ts 替身:宿主原生通知记录在此(与 codeGenCommand.test.ts 同法)。 */
+const { stubMessages } = vscode as unknown as {
+  stubMessages: { kind: 'error' | 'info' | 'warning'; message: string; items: string[] }[];
+};
 
 /** 记录出站消息、可模拟入站消息与销毁事件的 fake host */
 function makeHost() {
@@ -64,6 +70,8 @@ function makeDeps(overrides: {
   const state = {
     invalidated: 0,
     protoDir: 'D:/protos',
+    /** getConfig 现读的 metadata(P0-6:config 消息须带上) */
+    metadata: [] as Array<{ key: string; value: string }>,
     /** scopeToProtoFile 调用记录(0.3.86):断言 reveal 把 CodeLens 的文件路径与当前 protoDir 一起交给 registry */
     scoped: [] as Array<{ file: string; dir: string }>,
     /** scopeToProtoFile 的返回值:作用域是否变化 */
@@ -105,7 +113,7 @@ function makeDeps(overrides: {
       },
       ...overrides.runner,
     } as CallRunner,
-    getConfig: () => ({ server: 'localhost:50051', protoDir: state.protoDir, metadata: [] }),
+    getConfig: () => ({ server: 'localhost:50051', protoDir: state.protoDir, metadata: state.metadata }),
     ...(overrides.onLoadSettled ? { onLoadSettled: overrides.onLoadSettled } : {}),
     ...(overrides.probeConnection ? { probeConnection: overrides.probeConnection } : {}),
     ...(overrides.store ? { store: overrides.store } : {}),
@@ -257,13 +265,39 @@ test('连通性探测(0.3.54):ready/refresh 各探测一次,可达 ok/不可达 
   }
   assert.equal(probes, 2, 'refresh 必须重探(后端可能刚上下线)');
 
-  // 不可达与探测抛错(TLS 配置错等)同报 fail
-  for (const probeConnection of [async () => false, async () => { throw new Error('tls cfg'); }]) {
-    const c = makeHost();
-    new WorkbenchSession(makeDeps({ probeConnection }).deps).attach(c.host);
-    c.emit({ type: 'ready' });
-    assert.deepEqual(await untilPosted(c.posted, 'connState'), { type: 'connState', state: 'fail' });
-  }
+  // 不可达 → fail(无 reason:只是连不上,发送仍该被拦住)
+  const unreachable = makeHost();
+  new WorkbenchSession(makeDeps({ probeConnection: async () => false }).deps).attach(unreachable.host);
+  unreachable.emit({ type: 'ready' });
+  assert.deepEqual(await untilPosted(unreachable.posted, 'connState'), { type: 'connState', state: 'fail' });
+});
+
+test('探测抛错(P0-5):connState 带 reason,webview 才拿得到真实 TLS/凭据错误', async () => {
+  // 审计 P0-5:probe() 的 catch 把配置错压成 reachable=false,顶栏谎报 "Server unreachable",
+  // 且 submitCall/runSequence 在 connState==='fail' 时静默早退 → 真实错误永远不可达。
+  const { host, posted, emit } = makeHost();
+  new WorkbenchSession(
+    makeDeps({
+      probeConnection: async () => {
+        throw new Error('ENOENT: no such file or directory, open "/etc/tls/client.key"');
+      },
+    }).deps,
+  ).attach(host);
+  emit({ type: 'ready' });
+  const msg = await untilPosted(posted, 'connState');
+  assert.deepEqual(msg, {
+    type: 'connState',
+    state: 'fail',
+    reason: 'ENOENT: no such file or directory, open "/etc/tls/client.key"',
+  });
+});
+
+test('探测成功或纯不可达时不带 reason(P0-5:reason 只在探测抛错时出现)', async () => {
+  const ok = makeHost();
+  new WorkbenchSession(makeDeps({ probeConnection: async () => true }).deps).attach(ok.host);
+  ok.emit({ type: 'ready' });
+  const okMsg = await untilPosted(ok.posted, 'connState');
+  assert.deepEqual(okMsg, { type: 'connState', state: 'ok' });
 });
 
 test('未注入 probeConnection 时不发 connState(状态点保持未知态)', async () => {
@@ -449,6 +483,137 @@ test('callStream → streamChunk×N → streamEnd;cancelStream 取消并收尾',
   assert.deepEqual(posted.map((m) => m.type), ['streamEnd']);
 });
 
+test('cancelStream(P1-12):历史记 cancelled 第三态,不得冒充成功', async () => {
+  // 审计 P1-12:cancelStream 调 record(true, …) → 历史渲染绿色 ✓,与结果区的 Cancelled 矛盾。
+  const { host, posted, emit } = makeHost();
+  const added: Array<Record<string, unknown>> = [];
+  const runner: Partial<CallRunner> = {
+    callServerStream: (_s, _m, _v, h) => {
+      handlers = h;
+      return { cancel: () => undefined };
+    },
+  };
+  let handlers: StreamHandlers | null = null;
+  const { deps } = makeDeps({ runner });
+  new WorkbenchSession({
+    ...deps,
+    history: {
+      list: () => [],
+      add: async (e: never) => {
+        added.push(e as unknown as Record<string, unknown>);
+        return [e];
+      },
+    } as never,
+  }).attach(host);
+
+  emit({ type: 'callStream', service: 'c.Greeter', method: 'Subscribe', values: {} });
+  assert.ok(handlers);
+  emit({ type: 'cancelStream', service: 'c.Greeter', method: 'Subscribe' });
+  await nextTick();
+
+  assert.equal(added.length, 1, '取消必须记一条历史');
+  assert.equal(added[0].cancelled, true, '取消的流必须带 cancelled 标记');
+  assert.equal(added[0].ok, false, '取消不得冒充成功');
+});
+
+test('探测乱序(P2-15):过期探测结果不得覆盖新地址的状态点', async () => {
+  // 审计 P2-15:probe() 在 await 后无序号校验;连续改地址时旧探测结果可覆盖新地址的状态点,
+  // 直到下一个 5s 周期才纠正。
+  const resolvers: Array<(v: boolean) => void> = [];
+  const { host, posted, emit } = makeHost();
+  new WorkbenchSession(
+    makeDeps({ probeConnection: () => new Promise<boolean>((r) => resolvers.push(r)) }).deps,
+  ).attach(host);
+
+  emit({ type: 'ready' });
+  await untilPosted(posted, 'services');
+  emit({ type: 'refresh' });
+  for (let i = 0; i < 50 && resolvers.length < 2; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(resolvers.length, 2, '应有两个在途探测(ready + refresh)');
+
+  resolvers[1](true); // 新地址的探测先回来
+  await nextTick();
+  resolvers[0](false); // 旧地址的探测后到——必须丢弃
+  await nextTick();
+
+  const states = posted.filter((m) => m.type === 'connState');
+  assert.deepEqual(states.map((s) => (s as { state: string }).state), ['ok'], '过期探测结果必须丢弃');
+});
+
+test('runSequence 非法 payload(P2-16):必须补 end 复位 webview 的 seqRunning', async () => {
+  // 审计 P2-16:非法 payload 只发 sequenceStoreError 就 return,而 webview 在 postMessage 前
+  // 已置 seqRunning = true → 运行/停止按钮永久禁用。
+  const { host, posted, emit } = makeHost();
+  new WorkbenchSession(makeDeps().deps).attach(host);
+  emit({ type: 'ready' });
+  await nextTick();
+  posted.length = 0;
+
+  emit({ type: 'runSequence', sequence: { name: '', steps: 'not-an-array' } });
+  await nextTick();
+
+  assert.ok(posted.some((m) => m.type === 'sequenceStoreError'), '必须给可见提示');
+  const events = seqEvents(posted);
+  assert.deepEqual(events.map((e) => e.type), ['end'], '必须补一个结束事件复位 seqRunning');
+  assert.equal((events[0] as { status?: string }).status, 'aborted');
+  // 具体原因已由 sequenceStoreError 给出,end 不得再用笼统通知覆盖它(P0-1 约定)
+  assert.equal((events[0] as { quiet?: boolean }).quiet, true);
+});
+
+test('dispose(P2-17):先断开 host 再停序列,不得向已销毁的 webview 发消息', async () => {
+  // 审计 P2-17:dispose() 先 activeSequence.stop() 再 host = null,而 endNow() 同步触发 onEvent,
+  // 会向已销毁的 webview postMessage。
+  const { host, posted, emit, dispose } = makeHost();
+  let handlers: StreamHandlers | null = null;
+  const runner: Partial<CallRunner> = {
+    callServerStream: (_s, _m, _v, h) => {
+      handlers = h;
+      return { cancel: () => undefined };
+    },
+  };
+  new WorkbenchSession(makeDeps({ runner, loadResult: { services: SEQ_SERVICES, errors: [] } }).deps).attach(host);
+  emit({ type: 'ready' });
+  await nextTick();
+  emit({
+    type: 'runSequence',
+    sequence: { name: 's', steps: [{ service: 'Greeter', method: 'Watch', mode: 'form', responseStream: true }] },
+  });
+  for (let i = 0; i < 100 && handlers === null; i++) await new Promise((r) => setImmediate(r));
+  assert.ok(handlers, '流步骤应已启动');
+  posted.length = 0;
+
+  dispose();
+  await nextTick();
+  assert.deepEqual(posted, [], 'dispose 后不得再 postMessage(面板已销毁)');
+});
+
+test('setEnvironment 失败(P2-18):Memento 写失败必须有可见通知,不得静默 reject', async () => {
+  // 审计 P2-18:void this.dispatch(message) 无 catch;setEnvironment 的 Memento update 可 reject 且 UI 零反馈。
+  const { host, posted, emit } = makeHost();
+  const { deps } = makeDeps();
+  new WorkbenchSession({
+    ...deps,
+    environments: {
+      snapshot: () => ({ names: ['dev'], active: null, variables: {} }),
+      setActive: async () => {
+        throw new Error('EACCES: memento write denied');
+      },
+      edit: async () => undefined,
+    },
+  }).attach(host);
+  emit({ type: 'ready' });
+  await nextTick();
+  posted.length = 0;
+
+  emit({ type: 'setEnvironment', name: 'dev' });
+  await nextTick();
+  await new Promise((r) => setImmediate(r));
+
+  const err = stubMessages.find((m) => m.kind === 'error');
+  assert.ok(err, `环境切换失败必须弹宿主可见通知,实际: ${JSON.stringify(stubMessages)}`);
+  assert.match(err.message, /EACCES: memento write denied/, '通知必须带上真实原因');
+});
+
 test('callStream: onHeaders/onTrailers 转发为 streamHeaders/streamTrailers 消息', async () => {
   const { host, posted, emit } = makeHost();
   let handlers: StreamHandlers | null = null;
@@ -551,12 +716,48 @@ test('notifyConfigChanged(0.3.70):runner.* 改动把最新 server/protoDir 推�
   session.attach(host);
 
   session.notifyConfigChanged();
-  assert.deepEqual(posted[posted.length - 1], { type: 'config', server: 'localhost:50051', protoDir: state.protoDir });
+  assert.deepEqual(posted[posted.length - 1], {
+    type: 'config',
+    server: 'localhost:50051',
+    protoDir: state.protoDir,
+    metadata: [],
+  });
 
   // 配置现读:改 getConfig 返回值再推,内容跟随
   state.protoDir = 'D:/other-protos';
   session.notifyConfigChanged();
-  assert.deepEqual(posted[posted.length - 1], { type: 'config', server: 'localhost:50051', protoDir: 'D:/other-protos' });
+  assert.deepEqual(posted[posted.length - 1], {
+    type: 'config',
+    server: 'localhost:50051',
+    protoDir: 'D:/other-protos',
+    metadata: [],
+  });
+});
+
+test('notifyConfigChanged(P0-6):metadata 随 config 一起下发,webview 才跟得上 runner.metadata 改动', () => {
+  // 审计 P0-6:config 消息只带 server/protoDir,改了 runner.metadata 配置后
+  // webview 的 boot.metadata 与已初始化的 headers 行全部滞留旧值,下一次调用仍发旧 metadata。
+  const { host, posted } = makeHost();
+  const { deps, state } = makeDeps();
+  const session = new WorkbenchSession(deps);
+  session.attach(host);
+
+  state.metadata = [{ key: 'auth', value: 'g' }];
+  session.notifyConfigChanged();
+  assert.deepEqual(
+    (posted[posted.length - 1] as { metadata?: unknown }).metadata,
+    [{ key: 'auth', value: 'g' }],
+    'config 必须带上当前 metadata',
+  );
+
+  // 现读:配置再改再推,内容跟随
+  state.metadata = [{ key: 'auth', value: 'g2' }, { key: 'trace', value: 't' }];
+  session.notifyConfigChanged();
+  assert.deepEqual(
+    (posted[posted.length - 1] as { metadata?: unknown }).metadata,
+    [{ key: 'auth', value: 'g2' }, { key: 'trace', value: 't' }],
+    'metadata 必须现读,不得缓存',
+  );
 });
 
 test('setServer(0.3.75):trim 后持久化并静默重探;空串/非字符串忽略不脏写', async () => {
@@ -914,6 +1115,9 @@ test('runSequence(0.3.86):作用域态下拦住启动并给可操作提示,不�
   const events = seqEvents(posted);
   assert.deepEqual(events.map((e) => e.type), ['end'], '不启动引擎,但必须补一个结束事件复位前端 seqRunning');
   assert.equal((events[0] as { status?: string }).status, 'aborted');
+  // 0.3.96(P0-1):上一条 sequenceStoreError 已把「怎么解除」说清,end 必须 quiet,
+  // 否则 webview 的 seqAborted 通知会把这条可操作提示顶掉。
+  assert.equal((events[0] as { quiet?: boolean }).quiet, true, '拦截路径的 end 必须 quiet');
 });
 
 test('runSequence(0.3.86):未收窄时照常启动(拦截只作用于作用域态)', async () => {
@@ -1156,8 +1360,58 @@ test('endSequenceStream:流步骤手动结束 → stepStreamEnd ok 并推进下�
   assert.equal(evs[evs.length - 1].status, 'completed');
 });
 
-test('listSequences/saveSequence/deleteSequence/loadSequence 走 store', async () => {
+test('watcher reload(P0-4):序列运行中只失效缓存不重载列表,序列结束后补跑一次', async () => {
+  // 审计 P0-4:运行中保存 proto → invalidate + session.reload() 把服务列表换掉,
+  // 运行中步骤的 method 变 null、步骤 tab 冒出 "Method not found",且报错不提 proto 变了。
   const { host, posted, emit } = makeHost();
+  let handlers: StreamHandlers | null = null;
+  const runner: Partial<CallRunner> = {
+    callUnary: async (s, m) =>
+      ({
+        service: s, method: m, requestType: 'R', responseType: 'R', fields: [], values: {},
+        result: { status: 'ok', data: {}, durationMs: 1 }, resultBody: '{}',
+      }) as CallResultPayload,
+    callServerStream: (_s, _m, _v, h) => {
+      handlers = h;
+      return { cancel: () => undefined };
+    },
+  };
+  const { deps, state } = makeDeps({ runner, loadResult: { services: SEQ_SERVICES, errors: [] } });
+  const session = new WorkbenchSession(deps);
+  session.attach(host);
+  emit({ type: 'ready' });
+  await nextTick();
+  posted.length = 0;
+
+  emit({
+    type: 'runSequence',
+    sequence: {
+      name: 's',
+      steps: [{ service: 'Greeter', method: 'Watch', mode: 'form', responseStream: true }],
+    },
+  });
+  for (let i = 0; i < 100 && handlers === null; i++) await new Promise((r) => setImmediate(r));
+  assert.ok(handlers, '流步骤应已启动');
+  posted.length = 0;
+
+  // 运行中 proto 变更:缓存必须失效,但服务列表不得换掉
+  await session.reload();
+
+  assert.equal(state.invalidated, 1, '缓存必须失效(proto 已变)');
+  assert.deepEqual(
+    posted.filter((m) => m.type === 'services' || m.type === 'loading'),
+    [],
+    '运行中不得重载/替换服务列表',
+  );
+
+  // 序列结束后补跑一次,列表跟上最新 proto
+  (handlers as StreamHandlers).onEnd(3);
+  await untilSeqEnd(posted);
+  await untilPosted(posted, 'services');
+  assert.ok(posted.some((m) => m.type === 'services'), '序列收尾后必须补跑一次重载');
+});
+
+test('listSequences/saveSequence/deleteSequence/loadSequence 走 store', async () => {  const { host, posted, emit } = makeHost();
   const { store, data } = fakeStore();
   new WorkbenchSession(makeDeps({ store }).deps).attach(host);
 

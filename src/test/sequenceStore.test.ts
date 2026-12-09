@@ -31,6 +31,11 @@ function fakeFs(initial: Record<string, string> = {}): { fs: SequenceStoreFs; fi
         files.set(to, files.get(from)!);
         files.delete(from);
       },
+      async unlink(file) {
+        if (!files.delete(file)) {
+          throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        }
+      },
       async mkdir(dir) {
         mkdirs.push(dir);
       },
@@ -179,6 +184,42 @@ test('原子写(0.3.91):临时文件 + rename,主文件不被直写半截', asyn
   assert.notEqual(renames[0][0], FILE, '不得直写主文件');
   assert.ok(f.files.has(FILE));
   assert.equal(f.files.size, 1, '临时文件不得残留');
+});
+
+test('损坏备份失败(P2-19):Windows 文件占用时不得抛裸 fs 错误,也不得谎称已备份', async () => {
+  // 审计 P2-19:损坏恢复的 rename 无 try/catch——文件被占用即抛裸 fs 错误,
+  // 用户看不到「已备份并重置」,还会以为数据被静默吞了。
+  const f = fakeFs({ [FILE]: '{oops' });
+  const fs: SequenceStoreFs = {
+    ...f.fs,
+    rename: async () => {
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    },
+  };
+  const s = new SequenceStore(ROOT, fs);
+  await assert.rejects(
+    () => s.list(),
+    (e: unknown) =>
+      e instanceof SequenceStoreError &&
+      /corrupt/i.test((e as Error).message) &&
+      /EBUSY/.test((e as Error).message),
+    '必须抛 SequenceStoreError 并带上备份失败的真实原因',
+  );
+});
+
+test('save 落盘失败(P2-19):临时文件必须清理,不得在 .proto-utils/ 堆积 tmp-*', async () => {
+  // 审计 P2-19:write() 的 tmp 在 rename 失败时不清理,反复失败会堆一堆 sequences.json.tmp-*
+  const f = fakeFs();
+  const fs: SequenceStoreFs = {
+    ...f.fs,
+    rename: async () => {
+      throw new Error('EPERM: operation not permitted');
+    },
+  };
+  const s = new SequenceStore(ROOT, fs);
+  await assert.rejects(() => s.save(sample));
+  const leftovers = Array.from(f.files.keys()).filter((k) => k.includes('.tmp-'));
+  assert.deepEqual(leftovers, [], `临时文件必须清理,实际残留: ${leftovers.join(', ')}`);
 });
 
 test('损坏 sequences.json(0.3.91):备份 + 可操作错误,之后可重建', async () => {

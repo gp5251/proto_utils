@@ -64,8 +64,12 @@ export type WorkbenchToWebview =
   | { type: 'prefill'; service: string; method: string }
   /** 0.3.88:命令打开工作台(无 prefill)时让顶栏搜索框自动聚焦;冷启动排队到 webview ready 后冲出。 */
   | { type: 'focusSearch' }
-  /** 0.3.70:runner.* 配置改动(server/protoDir)实时纠正顶栏显示与空态提示,无需重开面板。 */
-  | { type: 'config'; server: string; protoDir: string }
+  /**
+   * 0.3.70:runner.* 配置改动(server/protoDir)实时纠正顶栏显示与空态提示,无需重开面板。
+   * 0.3.96(P0-6):metadata 一并下发——否则改了 runner.metadata 后 webview 的 boot.metadata 与
+   * 已初始化的 headers 行全部滞留旧值,下一次调用仍发旧 metadata。
+   */
+  | { type: 'config'; server: string; protoDir: string; metadata: MetadataEntry[] }
   /**
    * 0.3.86:当前接口来源。file 非空 = 列表已收窄到该 proto 文件(点 CodeLens「▶ 调用」进入),
    * 顶栏据此渲染可点清除的来源标识;null = protoDir 全量。面板创建时由 boot.scopedFile 内嵌,
@@ -74,8 +78,12 @@ export type WorkbenchToWebview =
   | { type: 'scope'; file: string | null }
   /** 序列运行中拒绝 CodeLens 来源切换:走全局 toast,服务/序列视图都可见。 */
   | { type: 'scopeLocked'; message: string }
-  /** 顶栏连接状态点:ok=通道可达,fail=不可达/超时/配置错(0.3.54) */
-  | { type: 'connState'; state: 'ok' | 'fail' }
+  /**
+   * 顶栏连接状态点:ok=通道可达,fail=不可达/超时/配置错(0.3.54)。
+   * 0.3.96(P0-5):reason=探测抛错(TLS/凭据配置错等)的精确原因;有 reason 时 webview 显示它并放行发送,
+   * 让真实错误从调用面(toErrorPayload)报出,而不是被笼统的「不可达」吞掉。
+   */
+  | { type: 'connState'; state: 'ok' | 'fail'; reason?: string }
   // ---- 调用序列(0.3.59,ADR-0012) ----
   /** 已存命名序列列表(存/删后重推)。 */
   | { type: 'sequences'; list: Sequence[] }
@@ -134,8 +142,8 @@ interface ActiveStream {
   /** client-stream / bidi 写侧(0.3.78);服务端流无 */
   send?(values: Record<string, unknown>): void;
   halfClose?(): void;
-  /** 收尾时记历史(服务端流才有) */
-  record?(ok: boolean, durationMs: number): void;
+  /** 收尾时记历史(服务端流才有);cancelled=用户主动取消(第三态,P1-12) */
+  record?(ok: boolean, durationMs: number, cancelled?: boolean): void;
 }
 
 function readCallTarget(message: object): CallTarget | null {
@@ -217,15 +225,24 @@ export class WorkbenchSession {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   /** 进行中的序列引擎;同一时刻至多一条,run 收尾后清空(0.3.59)。 */
   private activeSequence: SequenceRunner | null = null;
+  /** 0.3.96(P0-4):序列运行期间到达的 watcher 重载,延后到序列收尾补跑一次。 */
+  private reloadAfterSequence = false;
   /** dispose 后不再发送/排期:防 in-flight 探测在 dispose 续体里复活定时器(zombie 心跳,0.3.62 周期复探引入)。 */
   private disposed = false;
+  /** 0.3.96(P2-15):探测序号;await 返回后与最新序号不一致即过期,结果丢弃。 */
+  private probeSeq = 0;
 
   constructor(private readonly deps: WorkbenchSessionDeps) {}
 
   attach(host: WorkbenchHost): void {
     this.host = host;
     host.onMessage((message: unknown) => {
-      void this.dispatch(message);
+      // 0.3.96(P2-18):dispatch 整体兜底——任何 reject 都走可见通知,不留 unhandled rejection
+      void this.dispatch(message).catch((err) => {
+        void vscode.window.showErrorMessage(
+          vscode.l10n.t('Proto Utils: Unexpected error: {0}', errText(err)),
+        );
+      });
     });
     host.onDispose(() => {
       this.dispose();
@@ -307,15 +324,25 @@ export class WorkbenchSession {
    * runner.* 配置改动(0.3.70):把最新 server/protoDir 推给 webview。
    * 顶栏地址此前在面板创建时烤进 HTML,改设置后要重开面板才更新;protoDir
    * 空态提示同样陈旧。现读配置即推,探测/调用本就现读,天然一致。
+   * 0.3.96(P0-6):metadata 同样现读即推(Headers 行编辑器此前只认面板创建时的 boot.metadata)。
    */
   notifyConfigChanged(): void {
     const c = this.deps.getConfig();
-    this.send({ type: 'config', server: c.server, protoDir: c.protoDir });
+    this.send({ type: 'config', server: c.server, protoDir: c.protoDir, metadata: c.metadata });
   }
 
-  /** proto 文件变更时由 watcher 触发:invalidate 后重新推送。 */
+  /**
+   * proto 文件变更时由 watcher 触发:invalidate 后重新推送。
+   *
+   * 0.3.96(P0-4):序列运行中只失效缓存、跳过重载——中途换掉服务列表会让已通过整体校验的
+   * 运行中步骤突然变成「方法不存在」,而报错文案并不提 proto 变了。延后到序列收尾补跑。
+   */
   async reload(): Promise<void> {
     this.deps.registry.invalidate();
+    if (this.activeSequence) {
+      this.reloadAfterSequence = true;
+      return;
+    }
     await this.loadAndSend();
   }
 
@@ -427,7 +454,15 @@ export class WorkbenchSession {
       case 'setEnvironment': {
         const name = (message as { name?: unknown }).name;
         if (!this.deps.environments || (name !== null && typeof name !== 'string')) return;
-        await this.deps.environments.setActive(name);
+        // 0.3.96(P2-18):Memento 写失败可 reject;此前 dispatch 无 catch → unhandled rejection 且 UI 零反馈
+        try {
+          await this.deps.environments.setActive(name);
+        } catch (err) {
+          void vscode.window.showErrorMessage(
+            vscode.l10n.t('Proto Utils: Failed to switch environment: {0}', errText(err)),
+          );
+          return;
+        }
         this.pushEnvironments();
         void this.probe(); // 服务器地址可能引用了变量
         return;
@@ -492,6 +527,9 @@ export class WorkbenchSession {
   dispose(): void {
     this.disposed = true;
     this.cancelRetry();
+    // 0.3.96(P2-17):必须先断开 host——activeSequence.stop() 会同步触发 onEvent(endNow 立即收尾),
+    // 顺序颠倒会向已销毁的 webview postMessage。
+    this.host = null;
     this.activeSequence?.stop();
     this.activeSequence = null;
     for (const entry of this.streams.values()) {
@@ -499,7 +537,6 @@ export class WorkbenchSession {
       entry.cancel();
     }
     this.streams.clear();
-    this.host = null;
   }
 
   private send(message: WorkbenchToWebview): void {
@@ -568,17 +605,24 @@ export class WorkbenchSession {
     if (!this.deps.probeConnection) {
       return;
     }
+    // 0.3.96(P2-15):序号守卫——连续改地址时旧探测可能后到,不得覆盖新地址的状态点
+    const seq = ++this.probeSeq;
     let reachable = false;
+    /** 0.3.96(P0-5):探测抛错(TLS/凭据配置错等)时的精确原因,随 connState 下发。 */
+    let reason: string | undefined;
     try {
       reachable = await this.deps.probeConnection();
-    } catch {
+    } catch (err) {
       reachable = false;
+      reason = err instanceof Error ? err.message : String(err);
     }
-    // 关闭瞬间探测在途:续体醒来时 session 已销毁,不得再发送/排期(否则 zombie 5s 心跳)
-    if (this.disposed) {
+    // 关闭瞬间探测在途:续体醒来时 session 已销毁,不得再发送/排期(否则 zombie 5s 心跳);
+    // 过期探测(期间又发起了新的)同样丢弃
+    if (this.disposed || seq !== this.probeSeq) {
       return;
     }
-    this.send({ type: 'connState', state: reachable ? 'ok' : 'fail' });
+    // reason 只在探测抛错时带:纯不可达(返回 false)没有可展示的原因,照旧拦发送
+    this.send(reason === undefined ? { type: 'connState', state: reachable ? 'ok' : 'fail' } : { type: 'connState', state: 'fail', reason });
     // 可达也排下一次:周期复探不区分结局,仅 dispose 停表
     this.scheduleRetry();
   }
@@ -626,10 +670,17 @@ export class WorkbenchSession {
   }
 
   /** 记一条历史(存未替换变量的原文)并重推列表;写失败静默(历史是辅助功能,不打断调用)。 */
-  private record(target: CallTarget, values: Record<string, unknown>, metadata: MetadataEntry[], ok: boolean, durationMs: number): void {
+  private record(
+    target: CallTarget,
+    values: Record<string, unknown>,
+    metadata: MetadataEntry[],
+    ok: boolean,
+    durationMs: number,
+    cancelled = false,
+  ): void {
     const h = this.deps.history;
     if (!h) return;
-    void h.add({ ...target, values, metadata, ts: Date.now(), ok, durationMs }).then(
+    void h.add({ ...target, values, metadata, ts: Date.now(), ok, durationMs, cancelled }).then(
       (entries) => this.send({ type: 'history', entries }),
       () => undefined,
     );
@@ -691,7 +742,7 @@ export class WorkbenchSession {
   private runStream(target: CallTarget, values: Record<string, unknown>, metadata: MetadataEntry[]): void {
     const key = `${target.service}.${target.method}`;
     const entry = this.replaceStream(key);
-    entry.record = (ok, durationMs) => this.record(target, values, metadata, ok, durationMs);
+    entry.record = (ok, durationMs, cancelled) => this.record(target, values, metadata, ok, durationMs, cancelled);
     const vars = this.vars();
     try {
       const handle = this.deps.runner.callServerStream(
@@ -746,7 +797,8 @@ export class WorkbenchSession {
     entry.active = false;
     this.streams.delete(key);
     entry.cancel();
-    entry.record?.(true, Date.now() - entry.startedAt);
+    // 0.3.96(P1-12):取消既非成功也非失败——记 cancelled 第三态,历史不再渲染绿色 ✓
+    entry.record?.(false, Date.now() - entry.startedAt, true);
     this.send({
       type: 'streamEnd',
       service: target.service,
@@ -762,6 +814,9 @@ export class WorkbenchSession {
     const seq = parseSequence(raw);
     if (!seq) {
       this.send({ type: 'sequenceStoreError', message: vscode.l10n.t('Invalid sequence') });
+      // 0.3.96(P2-16):webview 在发 runSequence 前已置 seqRunning=true;未创建引擎时没有自然 end,
+      // 必须补发 aborted,否则运行/停止按钮永久禁用。quiet:上面的提示已是具体原因。
+      this.send({ type: 'seqEvent', event: { type: 'end', status: 'aborted', quiet: true } });
       return;
     }
     // 0.3.86:作用域态下 registry.load 只返回当前文件的服务,引擎的运行前整体校验
@@ -778,11 +833,15 @@ export class WorkbenchSession {
       });
       // webview 在发 runSequence 前已置 seqRunning=true;未创建引擎时没有自然 end,
       // 必须补发 aborted,否则运行按钮永久禁用,清除作用域也救不回来。
-      this.send({ type: 'seqEvent', event: { type: 'end', status: 'aborted' } });
+      // quiet:上面的提示已说清怎么解除,前端不得再用笼统的「序列已中止」覆盖它。
+      this.send({ type: 'seqEvent', event: { type: 'end', status: 'aborted', quiet: true } });
       return;
     }
     if (this.activeSequence) {
-      return; // 已有运行中的序列:忽略(webview 侧按钮亦已禁用)
+      // 已有运行中的序列:忽略(webview 侧按钮亦已禁用)。
+      // 刻意不发 end——那会把正在跑的那条序列的 seqRunning/seqStatus 复位掉,
+      // 按钮重新可点而引擎仍在跑,比「忽略」更糟。
+      return;
     }
     const engine = new SequenceRunner({
       runner: this.deps.runner,
@@ -804,6 +863,11 @@ export class WorkbenchSession {
     }).finally(() => {
       if (this.activeSequence === engine) {
         this.activeSequence = null;
+      }
+      // 0.3.96(P0-4):运行期间被推迟的 watcher 重载在此补跑,服务列表跟上最新 proto
+      if (this.reloadAfterSequence) {
+        this.reloadAfterSequence = false;
+        void this.loadAndSend();
       }
     });
   }

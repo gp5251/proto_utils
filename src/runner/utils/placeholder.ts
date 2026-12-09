@@ -109,12 +109,13 @@ export type PathResult = { ok: true; value: unknown } | { ok: false };
  * null 是合法值(存在即返回);仅"路径不存在"才判失败。
  */
 /**
- * 0.3.91(W3):标红/报错文案走 boot.strings(webview 本地化),Node 回退英文源串。
- * key 即英文源串,与 webviewHtml 的 l10n.t / zh 包同键;{N} 占位按序替换。
+ * 标红/报错文案走 boot.msgStrings(webview 本地化),Node 回退英文源串。
+ * key 即英文源串,与 webviewHtml 的 msgStrings / zh 包同键;{N} 占位按序替换。
+ * 注意:boot.strings 是给 runner.js str() 用的符号键表,与这里无关——别查错通道。
  */
 function msg(key: string, ...args: string[]): string {
-  const g = globalThis as { window?: { __PROTO_UTILS_BOOT__?: { strings?: Record<string, string> } } };
-  let m = g.window?.__PROTO_UTILS_BOOT__?.strings?.[key] ?? key;
+  const g = globalThis as { window?: { __PROTO_UTILS_BOOT__?: { msgStrings?: Record<string, string> } } };
+  let m = g.window?.__PROTO_UTILS_BOOT__?.msgStrings?.[key] ?? key;
   args.forEach((a, i) => {
     m = m.split(`{${i}}`).join(a);
   });

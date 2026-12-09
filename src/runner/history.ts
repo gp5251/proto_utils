@@ -12,6 +12,11 @@ export interface HistoryEntry {
   ts: number;
   ok: boolean;
   durationMs: number;
+  /**
+   * 0.3.96(P1-12):用户主动取消的流。取消既不是成功也不是失败,历史行需走中性标记,
+   * 此前记 ok:true 会渲染成绿色 ✓,与结果区的 Cancelled 矛盾。
+   */
+  cancelled?: boolean;
 }
 
 /** vscode.Memento 的最小面,单测用 Map 替身。 */

@@ -2,12 +2,13 @@ import { FieldInfo } from '../core/types';
 import JSON5 from 'json5';
 
 /**
- * 0.3.91(W3):校验文案走 boot.strings(webview 本地化),Node 测试回退英文源串。
- * key 即英文源串,与 webviewHtml 的 l10n.t / zh 包同键;{N} 占位按序替换。
+ * 校验文案走 boot.msgStrings(webview 本地化),Node 侧回退英文源串。
+ * key 即英文源串,与 webviewHtml 的 msgStrings / zh 包同键;{N} 占位按序替换。
+ * 注意:boot.strings 是给 runner.js str() 用的符号键表,与这里无关——别查错通道。
  */
 function msg(key: string, ...args: string[]): string {
-  const g = globalThis as { window?: { __PROTO_UTILS_BOOT__?: { strings?: Record<string, string> } } };
-  let m = g.window?.__PROTO_UTILS_BOOT__?.strings?.[key] ?? key;
+  const g = globalThis as { window?: { __PROTO_UTILS_BOOT__?: { msgStrings?: Record<string, string> } } };
+  let m = g.window?.__PROTO_UTILS_BOOT__?.msgStrings?.[key] ?? key;
   args.forEach((a, i) => {
     m = m.split(`{${i}}`).join(a);
   });
@@ -115,6 +116,19 @@ export function wktFromWire(kind: string, obj: unknown): string | null {
   return 'value' in obj ? String(obj.value) : null;
 }
 
+/**
+ * 字段的「空值」表示:与表单约定一致(标量 '' = 未填、TYPE_BOOL 真布尔、
+ * repeated / 无子表单的 message 是 textarea 里的空串、嵌套 message 是空对象)。
+ * 0.3.96(P1-13):JSON 里显式写 null = 清空该字段,必须落到这个空值上。
+ */
+function emptyFormValue(field: FieldInfo): unknown {
+  if (field.protoType === 'TYPE_BOOL') return false;
+  if (field.protoType === 'TYPE_MESSAGE' && field.label !== 'repeated' && field.nestedFields?.length) {
+    return {};
+  }
+  return '';
+}
+
 /** 单个 JSON 值 → 表单值。path 用于警告信息。 */
 function jsonToFormValue(
   field: FieldInfo,
@@ -123,8 +137,12 @@ function jsonToFormValue(
   warnings: string[],
   path: string,
 ): unknown {
-  // null/undefined 视为未提供:保留表单现值(合并语义)
-  if (v === undefined || v === null) {
+  // 0.3.96(P1-13):JSON 里显式写 null = 清空该字段(此前当成「未提供」,用户无法用 JSON 清空)。
+  // 键缺失才是「未提供、保留现值」——那由 mergeObjectIntoValues 的遍历范围天然保证。
+  if (v === null) {
+    return emptyFormValue(field);
+  }
+  if (v === undefined) {
     return currentValue;
   }
 
@@ -254,10 +272,10 @@ export function validateFormValues(fields: FieldInfo[], values: FormValues): str
       if (wkt) {
         if (typeof v === 'string' && v.trim() !== '' && wktToWire(wkt, v) === undefined) {
           const hint =
-            wkt === 'Timestamp' ? '应为 RFC 3339 时间，如 2024-01-01T00:00:00Z'
-            : wkt === 'Duration' ? '应为时长，如 1.5s'
-            : wkt === 'BoolValue' ? '应为 true 或 false'
-            : '不是合法数字';
+            wkt === 'Timestamp' ? msg('Expected an RFC 3339 timestamp, e.g. 2024-01-01T00:00:00Z')
+            : wkt === 'Duration' ? msg('Expected a duration, e.g. 1.5s')
+            : wkt === 'BoolValue' ? msg('Expected true or false')
+            : msg('Not a valid number');
           problems.push(`${path}: ${hint}`);
         }
         continue;

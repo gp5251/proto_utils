@@ -89,6 +89,46 @@ test('applyLoadError 空消息守卫:空串错误/空文本 segments 不得渲�
   assert.ok(src.includes('emptyLoadError:'), '缺 emptyLoadError 默认串');
 });
 
+test('applyLoadError(P1-7):已有服务列表时也必须停掉 loading,不得永久转圈', () => {
+  // 审计 P1-7:applyLoadError 仅在 services.length === 0 时置 ready,
+  // 面板已列出服务后把 protoDir 改成无权限目录再点 Refresh → 转圈卡常驻、空态永不出现。
+  const src = fs.readFileSync(RUNNER_JS, 'utf8');
+  const start = src.indexOf('function applyLoadError');
+  const end = src.indexOf('var noticeTimer', start);
+  assert.ok(start >= 0 && end > start, '缺 applyLoadError');
+  const impl = new Function(
+    'workbenchStore',
+    'str',
+    'endRefresh',
+    `${src.slice(start, end)}\n return applyLoadError;`,
+  )(
+    () => store,
+    (k: string) => k,
+    () => undefined,
+  ) as (errors: unknown, segments: unknown) => void;
+  const store: Record<string, unknown> = {
+    services: [{ name: 'Greeter', methods: [] }],
+    errors: [] as unknown[],
+    errorSegs: [] as unknown[],
+    state: 'loading',
+  };
+
+  impl(['EACCES: permission denied'], null);
+  assert.equal(store.state, 'ready', '已有服务列表时 loadError 也必须停掉 loading');
+  assert.deepEqual(store.errors, ['EACCES: permission denied'], '错误卡必须并存');
+
+  // 空列表场景照旧(回归保护)
+  const empty: Record<string, unknown> = { services: [], errors: [], errorSegs: [], state: 'loading' };
+  const impl2 = new Function(
+    'workbenchStore',
+    'str',
+    'endRefresh',
+    `${src.slice(start, end)}\n return applyLoadError;`,
+  )(() => empty, (k: string) => k, () => undefined) as (e: unknown, s: unknown) => void;
+  impl2(['boom'], null);
+  assert.equal(empty.state, 'ready');
+});
+
 test('submitCall 入口 isLoading 早退:Enter 表单提交不得绕过发送中禁用', () => {
   const src = fs.readFileSync(RUNNER_JS, 'utf8');
   const start = src.indexOf('submitCall: function');
@@ -104,12 +144,423 @@ test('submitCall 不可达早退(0.3.54):connState fail 在发消息前拦下(�
   const start = src.indexOf('submitCall: function');
   const end = src.indexOf('startStream: function', start);
   const body = src.slice(start, end);
-  assert.ok(body.includes("connState === 'fail'"), 'submitCall 缺不可达早退');
+  // 0.3.96(P0-5):改走 sendBlocked()(fail 且无 reason 才拦),探测抛错带 reason 时必须放行
+  assert.ok(body.includes('this.sendBlocked()'), 'submitCall 缺不可达早退');
   assert.ok(
-    body.indexOf("connState === 'fail'") < body.indexOf('sendMessage'),
+    body.indexOf('this.sendBlocked()') < body.indexOf('sendMessage'),
     '不可达早退必须在发 call 消息之前',
   );
   assert.ok(src.includes('svcUnavailable:'), '缺 svcUnavailable 默认串');
+});
+
+test('connState 带 reason(P0-5):探测抛错显示精确错误并放行发送,纯不可达仍拦', () => {
+  // 审计 P0-5:probe() 的 catch 把 TLS/凭据配置错压成 reachable=false,顶栏谎报
+  // "Server unreachable",且 submitCall/runSequence 静默早退 → 真实错误永远不可达。
+  const src = fs.readFileSync(RUNNER_JS, 'utf8');
+  const grab = (name: string): string => {
+    const s = src.indexOf(`function ${name}(`);
+    assert.ok(s >= 0, `缺 ${name}`);
+    const e = src.indexOf('\n  function ', s + 10);
+    assert.ok(e > s, `${name} 后应紧跟下一个模块级函数`);
+    return src.slice(s, e);
+  };
+  const routeStart = src.indexOf('function routeMessage(msg) {');
+  const routeEnd = src.indexOf('function workbenchStore() {', routeStart);
+  assert.ok(routeStart >= 0 && routeEnd > routeStart, '缺 routeMessage/workbenchStore');
+
+  const store: Record<string, unknown> = { connState: 'unknown', connReason: '' };
+  const impl = new Function(
+    'workbenchStore',
+    'str',
+    'component',
+    'boot',
+    'showNotice',
+    `${grab('connBlocksSend')}\n${grab('connFailText')}\n${src.slice(routeStart, routeEnd)}\n` +
+      'return { routeMessage, connBlocksSend, connFailText };',
+  )(
+    () => store,
+    (k: string) => k,
+    null,
+    {},
+    () => undefined,
+  ) as {
+    routeMessage: (m: Record<string, unknown>) => void;
+    connBlocksSend: () => boolean;
+    connFailText: () => string;
+  };
+
+  // 探测抛错:带 reason → 放行发送,提示显示精确错误
+  impl.routeMessage({ type: 'connState', state: 'fail', reason: 'ENOENT: client.key' });
+  assert.equal(store.connState, 'fail');
+  assert.equal(store.connReason, 'ENOENT: client.key');
+  assert.equal(impl.connBlocksSend(), false, '有 reason 必须放行,让真实错误从调用面报出');
+  assert.equal(impl.connFailText(), 'ENOENT: client.key', '提示必须是精确错误,不是笼统的不可达');
+
+  // 纯不可达:无 reason → 仍拦住,提示走通用文案
+  impl.routeMessage({ type: 'connState', state: 'fail' });
+  assert.equal(store.connReason, '', '无 reason 必须清空(旧值不得滞留)');
+  assert.equal(impl.connBlocksSend(), true, '纯不可达仍须拦住发送');
+  assert.equal(impl.connFailText(), 'connUnreachable');
+
+  // 恢复可达:reason 不得滞留到下一态
+  impl.routeMessage({ type: 'connState', state: 'ok' });
+  assert.equal(store.connReason, '');
+  assert.equal(impl.connBlocksSend(), false);
+  assert.equal(impl.connFailText(), '', '非 fail 态不显示失败提示');
+});
+
+test('applyCallResult(P1-11):流报错时保留已收到的 headers/trailers,不清空', () => {
+  // 审计 P1-11:toErrorPayload 不带 responseHeaders/responseTrailers,流 onError 用它发 callResult,
+  // applyCallResult 无条件 setRespMeta([]) → 已收到的响应元数据整块消失,
+  // 与 0.3.70「错误横幅与已收 chunk 并存」的意图相悖。
+  const src = fs.readFileSync(RUNNER_JS, 'utf8');
+  const start = src.indexOf('applyCallResult: function');
+  const end = src.indexOf('applyStreamMeta: function', start);
+  assert.ok(start >= 0 && end > start, '缺 applyCallResult/applyStreamMeta');
+  const impl = new Function(
+    'window',
+    `return { ${src.slice(start, end)}\n };`,
+  )({ ResultTree: { buildResultTree: () => [] } }) as {
+    applyCallResult: (p: Record<string, unknown>) => void;
+  };
+  const makeCtx = (stream: unknown) => ({
+    streams: stream ? { 'Greeter/Watch': stream } : {},
+    results: {} as Record<string, unknown>,
+    resultTrees: {} as Record<string, unknown>,
+    treeOpen: {} as Record<string, unknown>,
+    respMeta: {} as Record<string, { headers: unknown[]; trailers: unknown[] }>,
+    methodKey: (s: string, m: string) => `${s}/${m}`,
+    setResult: function (k: string, v: unknown) { this.results[k] = v; },
+    setLoading: () => undefined,
+    setRespMeta: function (k: string, patch: Record<string, unknown>) {
+      this.respMeta[k] = Object.assign({ headers: [], trailers: [], open: false }, this.respMeta[k], patch);
+    },
+  });
+
+  // 流步骤:先收到 headers/trailers,再出错
+  const streamCtx = makeCtx({ chunks: [{ n: 1 }], done: false });
+  streamCtx.setRespMeta('Greeter/Watch', {
+    headers: [{ key: 'content-type', value: 'application/grpc' }],
+    trailers: [{ key: 'grpc-status', value: '14' }],
+  });
+  impl.applyCallResult.call(streamCtx, {
+    service: 'Greeter', method: 'Watch',
+    result: { status: 'error', error: 'UNAVAILABLE' }, resultBody: 'UNAVAILABLE',
+  });
+  assert.deepEqual(
+    streamCtx.respMeta['Greeter/Watch'].headers,
+    [{ key: 'content-type', value: 'application/grpc' }],
+    '流报错不得清空已收到的 headers',
+  );
+  assert.deepEqual(
+    streamCtx.respMeta['Greeter/Watch'].trailers,
+    [{ key: 'grpc-status', value: '14' }],
+    '流报错不得清空已收到的 trailers',
+  );
+
+  // 一元报错:没有流上下文,上次响应的元数据照旧清掉(不得残留陈旧数据)
+  const unaryCtx = makeCtx(null);
+  unaryCtx.setRespMeta('Greeter/SayHello', { headers: [{ key: 'old', value: 'x' }], trailers: [] });
+  impl.applyCallResult.call(unaryCtx, {
+    service: 'Greeter', method: 'SayHello',
+    result: { status: 'error', error: 'boom' }, resultBody: 'boom',
+  });
+  assert.deepEqual(unaryCtx.respMeta['Greeter/SayHello'].headers, [], '一元报错须清掉上次响应的陈旧元数据');
+
+  // 一元成功:照旧按 payload 写入
+  const okCtx = makeCtx(null);
+  impl.applyCallResult.call(okCtx, {
+    service: 'Greeter', method: 'SayHello',
+    result: { status: 'ok', data: { a: 1 }, durationMs: 1 }, resultBody: '{"a":1}',
+    responseHeaders: [{ key: 'h', value: '1' }], responseTrailers: [],
+  });
+  assert.deepEqual(okCtx.respMeta['Greeter/SayHello'].headers, [{ key: 'h', value: '1' }]);
+});
+
+test('copySeqReport(P1-8):窗口挤出的早期 chunk 必须在粘贴文本里说明,不得静默丢数据', () => {
+  // 审计 P1-8:copySeqReport 用 seqChunkText(e.chunks)(仅窗口内),而计数文本含 dropped
+  // → 报告写 N 条、粘出来少了早期块,用户以为拿到的是全量。
+  const src = fs.readFileSync(RUNNER_JS, 'utf8');
+  const start = src.indexOf('copySeqReport: function');
+  const end = src.indexOf('\n    };', start);
+  assert.ok(start >= 0 && end > start, '缺 copySeqReport');
+  const copied: string[] = [];
+  const impl = new Function(
+    'copyText',
+    'showNotice',
+    'workbenchStore',
+    'str',
+    `return { ${src.slice(start, end)}\n };`,
+  )(
+    (t: string) => {
+      copied.push(t);
+      return Promise.resolve(true);
+    },
+    () => undefined,
+    () => ({}),
+    (k: string, v?: Record<string, unknown>) => (v ? `${k}:${JSON.stringify(v)}` : k),
+  ) as { copySeqReport: () => void };
+
+  impl.copySeqReport.call({
+    seqReportEntries: () => [
+      {
+        index: 0, service: 'A', method: 'Watch', status: 'ok', durationMs: 12,
+        body: '', error: '', chunks: [{ n: 2 }, { n: 3 }], dropped: 5,
+        assertions: [], responseStream: true,
+      },
+    ],
+    seqStepTitle: (e: { index: number; method: string }) => `#${e.index + 1}  ${e.method}`,
+    seqChunkText: (c: unknown[]) => (c || []).map((x) => JSON.stringify(x)).join('\n\n'),
+    assertLine: () => '',
+  });
+
+  assert.equal(copied.length, 1, '必须真的走复制出口');
+  const text = copied[0];
+  assert.ok(text.includes('{"n":2}') && text.includes('{"n":3}'), '窗口内的 chunk 照旧粘出');
+  assert.match(text, /dropped/i, `必须点明有早期消息被挤出,实际文本:\n${text}`);
+  assert.match(text, /5/, '必须带上被丢弃的条数');
+});
+
+test('历史标记(P1-12):cancelled 走中性态,成功/失败照旧', () => {
+  // 审计 P1-12:取消的流此前记 ok:true,历史渲染绿色 ✓,与结果区的 Cancelled 矛盾。
+  const src = fs.readFileSync(RUNNER_JS, 'utf8');
+  const start = src.indexOf('historyMark: function');
+  const end = src.indexOf('\n      },', start);
+  assert.ok(start >= 0 && end > start, '缺 historyMark');
+  // 切片停在方法收尾的 `},` 之前(源文件是 CRLF),补一个 } 闭合方法体
+  const markImpl = new Function(`return { ${src.slice(start, end)}\n} };`)() as {
+    historyMark: (e: Record<string, unknown>) => string;
+  };
+  const clsStart = src.indexOf('historyMarkClass: function');
+  const clsEnd = src.indexOf('\n      },', clsStart);
+  assert.ok(clsStart >= 0 && clsEnd > clsStart, '缺 historyMarkClass');
+  const clsImpl = new Function(`return { ${src.slice(clsStart, clsEnd)}\n} };`)() as {
+    historyMarkClass: (e: Record<string, unknown>) => string;
+  };
+
+  assert.equal(markImpl.historyMark({ ok: true }), '\u2713');
+  assert.equal(markImpl.historyMark({ ok: false }), '\u2717');
+  assert.equal(clsImpl.historyMarkClass({ ok: true }), 'result-ok');
+  assert.equal(clsImpl.historyMarkClass({ ok: false }), 'result-err');
+
+  // cancelled 优先于 ok:即便历史里 ok 字段是旧值,也不能显示成绿色成功
+  const cancelled = { ok: true, cancelled: true };
+  assert.notEqual(markImpl.historyMark(cancelled), '\u2713', '取消不得显示成功标记');
+  assert.notEqual(clsImpl.historyMarkClass(cancelled), 'result-ok', '取消不得用成功色');
+  assert.notEqual(clsImpl.historyMarkClass(cancelled), 'result-err', '取消不是失败,不该用错误色');
+});
+
+test('buildSequencePayload(P1-14):步级 metadata 不得回落成全局配置并被持久化', () => {
+  // 审计 P1-14:collectMetadata(key) 没透传 noGlobal;stepMethod 为 null(x-if 不渲染编辑器)
+  // 时 getHeaders 回落成全局 boot.metadata,被写成 step.metadata 存进 sequences.json,
+  // 此后 mergeMetadata 把它当步级覆盖永久压过实时全局配置。
+  const src = fs.readFileSync(RUNNER_JS, 'utf8');
+  const hStart = src.indexOf('getHeaders: function');
+  const hEnd = src.indexOf('init: function', hStart);
+  const bStart = src.indexOf('buildSequencePayload: function');
+  const bEnd = src.indexOf('requestSequences: function', bStart);
+  assert.ok(hStart >= 0 && hEnd > hStart, '缺 headers 助手块');
+  assert.ok(bStart >= 0 && bEnd > bStart, '缺 buildSequencePayload');
+
+  const boot = { metadata: [{ key: 'auth', value: 'global' }] };
+  const impl = new Function(
+    'boot',
+    `return { ${src.slice(hStart, hEnd)}\n${src.slice(bStart, bEnd)}\n };`,
+  )(boot) as Record<string, (...args: unknown[]) => unknown>;
+  const makeCtx = () =>
+    Object.assign(
+      {
+        headers: {} as Record<string, unknown>,
+        headersDirty: {},
+        headersScoped: {},
+        seqName: 's',
+        seqSteps: [{ id: 1, service: 'A', method: 'Ghost', responseStream: false }],
+        formValues: {} as Record<string, unknown>,
+        getEditorMode: () => 'form',
+        getJsonText: () => '',
+        seqMaxMsgsValue: () => null,
+        collectAsserts: () => [],
+      },
+      impl,
+    ) as unknown as typeof impl & {
+      headers: Record<string, unknown>;
+      seqSteps: Array<{ id: number }>;
+      buildSequencePayload: () => { steps: Array<{ metadata?: unknown }> };
+    };
+
+  // 步方法失效 → 编辑器未渲染过 → 不得把全局 metadata 写成步级覆盖
+  const ctx = makeCtx();
+  const payload = ctx.buildSequencePayload();
+  assert.equal(payload.steps[0].metadata, undefined, '步级 metadata 不得回落成全局配置');
+
+  // 步级真的配了行:照旧收集
+  const ctx2 = makeCtx();
+  ctx2.getHeaders(1, true);
+  ctx2.addHeaderRow(1, true);
+  ctx2.setHeaderField(1, 0, 'key', 'x');
+  ctx2.setHeaderField(1, 0, 'value', 'y');
+  assert.deepEqual(ctx2.buildSequencePayload().steps[0].metadata, [{ key: 'x', value: 'y' }]);
+
+  // 服务页路径(不传 noGlobal)照旧从全局初始化
+  const ctx3 = makeCtx();
+  assert.deepEqual(ctx3.collectMetadata('svc/SayHello'), [{ key: 'auth', value: 'global' }]);
+});
+
+test('P1-9:服务名不得被强制大写;uppercase 只留给真正的分区标题', () => {
+  // 审计 P1-9:.card-title 带 text-transform: uppercase,而服务卡片标题正是这个类
+  // → proto 标识符的大小写/camelCase 失真。旁边的「— N methods」用内联 text-transform:none 绕开。
+  const css = fs.readFileSync(path.resolve('media/runner/runner.css'), 'utf8');
+  const rule = (sel: string): string => {
+    const i = css.indexOf(`\n${sel} {`);
+    assert.ok(i >= 0, `缺 ${sel} 规则`);
+    return css.slice(i, css.indexOf('}', i));
+  };
+  assert.ok(
+    !rule('.card-title').includes('text-transform'),
+    '.card-title 不得再带 text-transform(服务名共用这个类)',
+  );
+  assert.ok(
+    rule('.card-title-section').includes('text-transform: uppercase'),
+    'uppercase 必须移到真正的分区标题类 .card-title-section',
+  );
+
+  const htmlSrc = fs.readFileSync(path.resolve('src/runner/webviewHtml.ts'), 'utf8');
+  // 服务名标题不得带分区标题类
+  const svcTitle = htmlSrc.slice(
+    htmlSrc.indexOf('class="card-title card-title-toggle"'),
+    htmlSrc.indexOf('class="card-title card-title-toggle"') + 120,
+  );
+  assert.ok(!svcTitle.includes('card-title-section'), '服务名标题不得走分区标题类');
+  // 真正的分区标题(loading / 错误卡 / 已存序列 / 运行报告)必须带分区标题类
+  for (const anchor of [
+    'class="card-title card-title-section"><span><span class="proto-loading-spinner">',
+    'class="card-title card-title-section">${S.errorCardTitle}',
+    'class="card-title card-title-section">${S.seqSavedTitle}',
+  ]) {
+    assert.ok(htmlSrc.includes(anchor), `分区标题缺 card-title-section:${anchor}`);
+  }
+  // 内联 text-transform:none 绕行应随大写一起消失
+  assert.ok(
+    !htmlSrc.includes('text-transform:none'),
+    '「— N methods」的内联 text-transform:none 绕行应删除(已无大写可绕)',
+  );
+});
+
+test('P1-10:全局 input 重置降到零特异度,组件类才能生效', () => {
+  // 审计 P1-10:全局 input[type=...](0,1,1)压过 0,1,0 的 .server-edit/.seq-name/.seq-maxmsgs-input,
+  // 顶栏地址编辑框变全宽大输入框、计数框高度失真。用 :where() 一次性根治。
+  const css = fs.readFileSync(path.resolve('media/runner/runner.css'), 'utf8');
+  const start = css.indexOf('input[type="text"]');
+  assert.ok(start >= 0, '缺全局 input 重置');
+  // 取「上一条规则的 }」到「本条规则的 {」之间的选择器,剥掉注释后必须以 :where( 开头
+  const head = css.slice(css.lastIndexOf('}', start) + 1, css.indexOf('{', start));
+  const selector = head.replace(/\/\*[\s\S]*?\*\//g, '').trim();
+  assert.match(
+    selector,
+    /^:where\(/,
+    `全局重置选择器必须包在 :where() 里(零特异度),实际为「${selector}」`,
+  );
+  // 三个受害组件类必须仍然存在(它们现在应当真正生效)
+  for (const cls of ['.server-edit', '.seq-name', '.seq-maxmsgs-input']) {
+    assert.ok(css.includes(`\n${cls} {`), `缺 ${cls} 规则`);
+  }
+});
+
+test('P1-10:长标识符不得撑破布局(缺 min-width:0 / overflow-wrap)', () => {
+  const css = fs.readFileSync(path.resolve('media/runner/runner.css'), 'utf8');
+  // 审计:这些类与右侧控件同处 flex 行,长 proto 标识符会与「+ Add to sequence」重叠
+  for (const cls of ['.method-name', '.seq-step-svc', '.seq-saved-name', '.seq-report-title']) {
+    const i = css.indexOf(`\n${cls} {`);
+    assert.ok(i >= 0, `缺 ${cls} 规则`);
+    const body = css.slice(i, css.indexOf('}', i));
+    assert.ok(
+      body.includes('min-width: 0') || body.includes('min-width:0'),
+      `${cls} 缺 min-width: 0(flex 子项默认 min-width:auto 不收缩 → 撑破)`,
+    );
+  }
+  // .stream-tree 只有 overflow-y,长行会横向撑破整页
+  const st = css.indexOf('\n.stream-tree {');
+  assert.ok(st >= 0, '缺 .stream-tree');
+  const stBody = css.slice(st, css.indexOf('}', st));
+  assert.ok(stBody.includes('overflow-x'), '.stream-tree 缺 overflow-x(横向溢出撑破整页)');
+});
+
+test('backToTop 尊重 reduced-motion(与 scrollToMethodRow 同契约)', () => {
+  // 审计:backToTop 恒用 behavior:'smooth',而 scrollToMethodRow 已按 prefers-reduced-motion 判断;
+  // CSS 侧的 reduce 块管不到 JS。
+  const src = fs.readFileSync(RUNNER_JS, 'utf8');
+  const start = src.indexOf('backToTop: function');
+  const end = src.indexOf('setSeqTab: function', start);
+  assert.ok(start >= 0 && end > start, '缺 backToTop/setSeqTab');
+  const impl = new Function('window', 'Alpine', `return { ${src.slice(start, end)}\n };`)(
+    {
+      scrollTo: (opts: { behavior?: string }) => {
+        seen.push(opts.behavior);
+      },
+      matchMedia: (q: string) => ({ matches: q.includes('prefers-reduced-motion') }),
+    },
+    { store: () => ({ backTop: true }) },
+  ) as { backToTop: () => void };
+  const seen: Array<string | undefined> = [];
+
+  impl.backToTop();
+  assert.equal(seen[0], 'auto', '系统开启「减少动态效果」时必须瞬时滚动');
+});
+
+test('设计债:死 CSS 与未 token 化色值清零', () => {
+  const css = fs.readFileSync(path.resolve('media/runner/runner.css'), 'utf8');
+  const htmlSrc = fs.readFileSync(path.resolve('src/runner/webviewHtml.ts'), 'utf8');
+  const js = fs.readFileSync(RUNNER_JS, 'utf8');
+
+  // .headers-fold* 的 CSS 规则存在但模板/脚本无人使用
+  assert.ok(!css.includes('.headers-fold'), '死 CSS .headers-fold* 必须删除');
+  // 模板里挂了但 CSS 没有对应规则的类
+  for (const dead of ['headers-block', 'seq-controls"', 'seq-report-body']) {
+    assert.ok(!htmlSrc.includes(dead), `模板死类必须删除:${dead}`);
+  }
+  // 硬编码阴影色未走 token:字面量只允许出现在 --shadow 的定义处,使用处一律 var(--shadow)
+  const shadowLiteral = (css.match(/rgb\(0 0 0 \/ 30%\)/g) ?? []).length;
+  assert.equal(shadowLiteral, 1, `rgb(0 0 0 / 30%) 只允许在 --shadow 定义处出现一次,实际 ${shadowLiteral} 处`);
+  assert.ok(css.includes('--shadow:'), '缺 --shadow token 定义');
+  assert.ok(css.includes('var(--shadow)'), '投影必须走 var(--shadow)');
+  // 模板/脚本不得引用已删除的类
+  assert.ok(!js.includes('headers-fold'), 'runner.js 不得引用已删除的类');
+});
+
+test('stopSequence(增强):一元步进行中点停止必须立即解除「正在停止…」', () => {
+  // 审计:seqStopping 只在 stepStreamEnd / end 复位;一元步没有流收尾事件,
+  // 按钮会一直显示「正在停止…」直到那一元返回——服务端慢时像卡死。
+  const src = fs.readFileSync(RUNNER_JS, 'utf8');
+  const start = src.indexOf('stopSequence: function');
+  const end = src.indexOf('endSeqStream: function', start);
+  assert.ok(start >= 0 && end > start, '缺 stopSequence/endSeqStream');
+  const impl = new Function('sendMessage', `return { ${src.slice(start, end)}\n };`)(
+    () => undefined,
+  ) as { stopSequence: () => void };
+
+  // 一元步进行中:立即复位
+  const unary = {
+    seqStopping: false,
+    seqReport: { 0: { status: 'running', responseStream: false } },
+  };
+  impl.stopSequence.call(unary);
+  assert.equal(unary.seqStopping, false, '一元步进行中点停止不得挂起「正在停止…」');
+
+  // 流步进行中:保持挂起(等流收尾事件复位,防重复点击)
+  const stream = {
+    seqStopping: false,
+    seqReport: { 0: { status: 'running', responseStream: true } },
+  };
+  impl.stopSequence.call(stream);
+  assert.equal(stream.seqStopping, true, '流步进行中须保持「正在停止…」直到流收尾');
+
+  // 已挂起时重复点击仍早退
+  const again = {
+    seqStopping: true,
+    seqReport: { 0: { status: 'running', responseStream: false } },
+  };
+  impl.stopSequence.call(again);
+  assert.equal(again.seqStopping, true, '已挂起时不得被一元判定误清');
 });
 
 test('applyStreamChunk 走有界窗口(pushBounded + dropped 偏移),长流不吃内存', () => {
@@ -486,6 +937,88 @@ test('config 消息路由(0.3.70):runner.* 改动实时纠正顶栏 server 与�
   assert.ok(body.includes('cfgStore.protoDir = msg.protoDir'), '必须更新空态 protoDir');
 });
 
+test('config 消息(P0-6):下发 metadata 后重建未手工改过、非序列步级的 headers', () => {
+  // 审计 P0-6:config 消息只带 server/protoDir;改了 runner.metadata 配置后
+  // boot.metadata 与已初始化的 headers 行全部滞留旧值,下一次调用仍发旧 metadata。
+  const src = fs.readFileSync(RUNNER_JS, 'utf8');
+  const hStart = src.indexOf('getHeaders: function');
+  const hEnd = src.indexOf('init: function', hStart);
+  assert.ok(hStart >= 0 && hEnd > hStart, '缺 headers 助手块');
+  const rStart = src.indexOf('function routeMessage(msg) {');
+  const rEnd = src.indexOf('function workbenchStore() {', rStart);
+  assert.ok(rStart >= 0 && rEnd > rStart, '缺 routeMessage/workbenchStore');
+
+  const boot = { metadata: [{ key: 'auth', value: 'old' }] };
+  const helpers = new Function('boot', `return { ${src.slice(hStart, hEnd)}\n };`)(boot) as Record<
+    string,
+    (...args: unknown[]) => unknown
+  >;
+  const comp = Object.assign(
+    { headers: {} as Record<string, unknown>, headersDirty: {}, headersScoped: {} },
+    helpers,
+  ) as typeof helpers & {
+    headers: Record<string, unknown>;
+    headersDirty: Record<string, boolean>;
+    headersScoped: Record<string, boolean>;
+  };
+  const store = { server: '', protoDir: '' };
+  const route = new Function(
+    'workbenchStore',
+    'component',
+    'boot',
+    `${src.slice(rStart, rEnd)}\n return routeMessage;`,
+  )(() => store, comp, boot) as (m: Record<string, unknown>) => void;
+
+  // 服务页方法:从全局 metadata 初始化
+  assert.deepEqual(comp.getHeaders('svc/SayHello'), [{ key: 'auth', value: 'old' }]);
+  // 另一个服务页方法,全程不碰(未脏)
+  assert.deepEqual(comp.getHeaders('svc/Other'), [{ key: 'auth', value: 'old' }]);
+  // 序列步级覆盖:noGlobal,不初始化全局
+  assert.deepEqual(comp.getHeaders(7, true), []);
+  // 用户手工改过 svc/SayHello
+  comp.setHeaderField('svc/SayHello', 0, 'value', 'manual');
+
+  route({
+    type: 'config',
+    server: 'localhost:50051',
+    protoDir: 'D:/protos',
+    metadata: [{ key: 'auth', value: 'new' }, { key: 'trace', value: 't' }],
+  });
+
+  assert.equal(store.server, 'localhost:50051', '顶栏 server 仍须更新');
+  assert.equal(store.protoDir, 'D:/protos', '空态 protoDir 仍须更新');
+  assert.deepEqual(comp.getHeaders('svc/Other'), [
+    { key: 'auth', value: 'new' },
+    { key: 'trace', value: 't' },
+  ], '未手工改过的 headers 必须按新 metadata 重建');
+  assert.deepEqual(comp.getHeaders('svc/SayHello'), [{ key: 'auth', value: 'manual' }], '手工改过的不许被覆盖');
+  assert.deepEqual(comp.getHeaders(7, true), [], '序列步级覆盖不受全局 metadata 影响');
+  // 之后才展开的方法拿到的也是新 metadata
+  assert.deepEqual(comp.getHeaders('svc/Fresh'), [
+    { key: 'auth', value: 'new' },
+    { key: 'trace', value: 't' },
+  ], 'boot.metadata 必须同步更新');
+
+  // 兼容旧宿主:消息里没有 metadata 时不得把已有行清空
+  route({ type: 'config', server: 's2', protoDir: 'p2' });
+  assert.deepEqual(comp.getHeaders('svc/Other'), [
+    { key: 'auth', value: 'new' },
+    { key: 'trace', value: 't' },
+  ], '缺 metadata 字段时保持现状,不得清空');
+  assert.equal(store.server, 's2');
+
+  // 组件尚未就绪(Alpine 未 init):boot.metadata 仍须更新,否则之后才展开的方法还是旧值
+  const boot2 = { metadata: [{ key: 'auth', value: 'old' }] };
+  const routeNoComp = new Function(
+    'workbenchStore',
+    'component',
+    'boot',
+    `${src.slice(rStart, rEnd)}\n return routeMessage;`,
+  )(() => store, null, boot2) as (m: Record<string, unknown>) => void;
+  routeNoComp({ type: 'config', server: 's3', protoDir: 'p3', metadata: [{ key: 'trace', value: 't' }] });
+  assert.deepEqual(boot2.metadata, [{ key: 'trace', value: 't' }], '组件未就绪时 boot.metadata 也必须同步');
+});
+
 test("str() 键必须有处可查:本地 STRING_DEFAULTS 或宿主 boot.strings 至少命中一处(0.3.70)", () => {  const src = fs.readFileSync(RUNNER_JS, 'utf8');
 
   // runner.js 里全部 str('key') 调用点
@@ -587,8 +1120,87 @@ test('序列 runError 事件(0.3.91):applySeqEvent 收 runError 弹 err 通知,�
   assert.ok(body.includes('seqRunError'), '通知文案必须走 boot.strings');
   const htmlSrc = fs.readFileSync(path.resolve('src/runner/webviewHtml.ts'), 'utf8');
   assert.ok(htmlSrc.includes("seqRunError: l10n.t("), 'seqRunError 须经 l10n 下发');
+});
+
+test('seqRunError 占位符契约(P0-2):宿主模板须用命名 {message},否则 str() 把报错吞成空串', () => {
+  // 审计 P0-2:模板写的是位置占位 {0},而 str() 只按 /\{(\w+)\}/ 替换 vars 里的命名键,
+  // vars 只有 { message } → {0} 被替换成空串,用户看到「Sequence run failed: 」而看不到原因。
+  const src = fs.readFileSync(RUNNER_JS, 'utf8');
+  const start = src.indexOf('var SEQ_STREAM_CAP_DEFAULT');
+  const end = src.indexOf('// 模糊匹配', start);
+  assert.ok(start >= 0 && end > start, '缺 STRING_DEFAULTS/str 块');
+  const strStore: Record<string, string> = {};
+  const impl = new Function(
+    'Alpine',
+    `${src.slice(start, end)}\n return { STRING_DEFAULTS, str };`,
+  )({ store: (n: string) => (n === 'str' ? strStore : null) }) as {
+    STRING_DEFAULTS: Record<string, string>;
+    str: (k: string, v?: Record<string, unknown>) => string;
+  };
+
+  // 宿主实际下发的模板:从 webviewHtml.ts 源里取 l10n.t 源串,不靠猜
+  const htmlSrc = fs.readFileSync(path.resolve('src/runner/webviewHtml.ts'), 'utf8');
+  const m = /seqRunError:\s*l10n\.t\(\s*'([^']*)'\s*\)/.exec(htmlSrc);
+  assert.ok(m, '缺 seqRunError 模板');
+  const hostTemplate = m![1];
+  assert.ok(hostTemplate.includes('{message}'), `seqRunError 模板须用命名占位 {message},实际为「${hostTemplate}」`);
+  assert.ok(!/\{0\}/.test(hostTemplate), 'str() 只替换命名占位,位置占位 {0} 会被吞成空串');
+
+  // 真跑:模拟宿主下发,走真实 str()
+  strStore.seqRunError = hostTemplate;
+  const text = impl.str('seqRunError', { message: 'EACCES: permission denied' });
+  assert.ok(text.includes('EACCES: permission denied'), `具体报错被吞,实际文案:「${text}」`);
+
+  // 宿主未下发该键时回退英文默认串,不得把原始键名当文案弹出去
+  delete strStore.seqRunError;
+  const fallback = impl.str('seqRunError', { message: 'EACCES: permission denied' });
+  assert.ok(fallback.includes('EACCES: permission denied'), `缺英文兜底串,实际文案:「${fallback}」`);
+
+  // zh 包同步换键(否则 i18n 守护会报滞留/缺失)
   const zh2 = JSON.parse(fs.readFileSync(path.resolve('l10n/bundle.l10n.zh-cn.json'), 'utf8')) as Record<string, string>;
-  assert.ok(zh2['Sequence run failed: {0}'], 'zh 包必须含 seqRunError 源串');
+  assert.ok(zh2[hostTemplate], `zh 包须含新源串「${hostTemplate}」`);
+  assert.ok(!zh2['Sequence run failed: {0}'], 'zh 包不得滞留旧的位置占位键');
+});
+
+test('序列 end 事件 quiet(P0-1):具体诊断已在先,quiet 的结束不得再弹通知覆盖', () => {
+  // 审计 P0-1:validationFailed / runError / 作用域拦截各自已弹了可操作的具体提示,
+  // 紧随其后的 end(aborted) 又弹「序列已中止」把它顶掉——用户只看到笼统中止。
+  // 引擎/宿主给这类 end 带 quiet:true,前端据此只复位状态、不弹通知。
+  const src = fs.readFileSync(RUNNER_JS, 'utf8');
+  const start = src.indexOf('applySeqEvent: function');
+  const end = src.indexOf('seqReportEntries: function', start);
+  assert.ok(start >= 0 && end > start, '缺 applySeqEvent/seqReportEntries');
+  const body = src.slice(start, end);
+  // 真跑行为:把方法体抽出来,配最小 this 与 str 桩
+  const impl = new Function(
+    'str',
+    'SEQ_STREAM_CAP_DEFAULT',
+    `return { ${body}\n };`,
+  )(function (key: string) { return key; }, 100) as {
+    applySeqEvent: (ev: Record<string, unknown>) => void;
+  };
+  const notices: Array<[string, string]> = [];
+  const ctx = {
+    seqRunning: true,
+    seqStopping: true,
+    seqStatus: '',
+    seqReport: {} as Record<number, unknown>,
+    seqTreeOpen: {} as Record<number, unknown>,
+    showSeqNotice: function (text: string, kind: string) { notices.push([text, kind]); },
+  };
+
+  impl.applySeqEvent.call(ctx, { type: 'end', status: 'aborted', quiet: true });
+  assert.deepEqual(notices, [], 'quiet 的 end 不得弹任何通知(原因已由前一个事件给出)');
+  assert.equal(ctx.seqRunning, false, 'quiet 仍须复位 seqRunning');
+  assert.equal(ctx.seqStopping, false, 'quiet 仍须复位 seqStopping');
+  assert.equal(ctx.seqStatus, 'aborted', 'quiet 仍须记录最终状态');
+
+  // 非 quiet 的结束事件照旧弹通知(回归保护:不能把所有 end 都静音)
+  impl.applySeqEvent.call(ctx, { type: 'end', status: 'aborted' });
+  assert.deepEqual(notices, [['seqAborted', 'err']]);
+  notices.length = 0;
+  impl.applySeqEvent.call(ctx, { type: 'end', status: 'completed' });
+  assert.deepEqual(notices, [['seqCompleted', 'ok']]);
 });
 
 test('序列运行态守卫(0.3.91):运行中删/移/加载禁用,加载清旧报告', () => {
@@ -618,7 +1230,10 @@ test('复制统一出口与撤销(0.3.91):拒绝有可见通知,徽章只挂成�
   const ctBody = src.slice(ctStart, src.indexOf('function showNotice(', ctStart));
   assert.ok(ctBody.includes('copyFailed'), '拒绝必须弹可见通知');
   assert.equal(src.split('navigator.clipboard.writeText').length - 1, 1, 'writeText 只允许出现在 copyText 内');
-  const cr = src.slice(src.indexOf('copySeqReport'), src.indexOf('copySeqReport') + 900);
+  // 方法体切片到方法结束(此前用固定 900 字符窗口,方法一加行就漏检)
+  const crStart = src.indexOf('copySeqReport: function');
+  assert.ok(crStart >= 0, '缺 copySeqReport');
+  const cr = src.slice(crStart, src.indexOf('\n    };', crStart));
   assert.ok(cr.includes('seqReportCopied'), '报告复制成功须有反馈');
   const rf = src.slice(src.indexOf('resetForm: function'), src.indexOf('removeStep: function'));
   assert.ok(rf.includes("str('formReset')"), 'Reset 须弹带撤销的通知');

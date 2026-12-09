@@ -25,6 +25,18 @@ test('generateNonce 每次生成不同的 nonce', () => {
   assert.notEqual(generateNonce(), generateNonce());
 });
 
+test('boot 内嵌 msgStrings(P0-3):utils 的 msg() 才有处可查,键为英文源串', () => {
+  // 渲染产物里的 boot 必须真带上 msgStrings,且键与 utils 的 msg() 源串逐字一致。
+  const html = render();
+  const m = /window\.__PROTO_UTILS_BOOT__ = ([\s\S]*?);<\/script>/.exec(html);
+  assert.ok(m, '缺 boot 内联脚本');
+  const boot = JSON.parse(m![1]) as { msgStrings?: Record<string, string>; strings?: Record<string, string> };
+  assert.ok(boot.msgStrings, 'boot 缺 msgStrings');
+  assert.ok('Invalid array index "{0}"' in boot.msgStrings!, 'msgStrings 键必须是英文源串');
+  // 给 runner.js str() 用的符号键表不得混入英文源串键(两条通道别混)
+  assert.ok(!('Invalid array index "{0}"' in (boot.strings ?? {})), 'boot.strings 不该出现英文源串键');
+});
+
 test('nonce 同时出现在 CSP 与所有 script 标签', () => {
   const nonce = generateNonce();
   const html = render({ nonce });
@@ -76,7 +88,8 @@ test('双模式编辑器锚点:Tab 条/json-editor/sendFromEditor/formMapping �
 
 test('响应 metadata 折叠块锚点:一元/流式结果区各一份,标题与行标签串进 boot', () => {
   const html = render();
-  assert.equal(html.match(/class="resp-meta"/g)?.length, 2);
+  // 3 处:一元结果区 / 流式结果区 / Headers 行编辑器(设计债清理后 headers-block 死类已删)
+  assert.equal(html.match(/class="resp-meta"/g)?.length, 3);
   assert.ok(html.includes('hasRespMeta(svcId(svc), m.name)'));
   assert.ok(html.includes('toggleRespMeta(svcId(svc), m.name)'));
   assert.ok(html.includes('respMetaEntries(svcId(svc), m.name)'));
@@ -90,8 +103,9 @@ test('响应折叠树锚点:一元/流式各一份树 + 原始 pre 兜底;chunk 
   // 0.3.81 起序列报告区与普通结果同构各一份树:一元树/流式树均 2 处
   assert.equal(html.match(/class="result-body result-tree"/g)?.length, 2, '一元树恰好 2 处(普通+序列报告)');
   assert.equal(html.match(/class="stream-tree"/g)?.length, 2, '流式树恰好 2 处(普通+序列报告)');
-  // 原始 <pre> 兜底仍在(错误/空流路径),一元与流式各 1
-  assert.equal(html.match(/class="result-body"/g)?.length, 2);
+  // 原始 <pre> 兜底仍在(错误/空流路径),一元与流式各 1;序列报告两处 seq-report-body
+  // 死类删除后也归入此类,合计 4
+  assert.equal(html.match(/class="result-body"/g)?.length, 4);
   for (const anchor of [
     'resultTreeAvailable(svcId(svc), m.name)',
     'resultTreeRows(svcId(svc), m.name)',
@@ -207,6 +221,14 @@ test('空态文案:CodeLens 零配置只覆盖自包含/同目录 import,跨目�
 
 // ---- 单文件作用域(0.3.86):来源标识 + 作用域态空态 ----
 
+test('设计债:全模板零静态内联样式(视觉一律进 runner.css)', () => {
+  // 审计:此前只有 scope-chip 一处有守卫,内联样式散落 4 处(空态 h2 ×2、方法计数、报告标题)。
+  // 这里做全文件守卫:只放行动态 :style 绑定(树行缩进等运行时计算值)。
+  const html = render();
+  const offenders = html.match(/<[^>]*\sstyle="[^"]*"[^>]*>/g) ?? [];
+  assert.deepEqual(offenders, [], `静态内联样式必须清零,实际残留: ${offenders.join(' | ')}`);
+});
+
 test('顶栏来源标识(0.3.86):作用域态才显示,原生 button 点击发 clearScope,不用内联样式', () => {
   const html = render();
   const tag = html.match(/<button[^>]*class="[^"]*scope-chip[^"]*"[^>]*>/);
@@ -309,11 +331,12 @@ test('顶栏连接状态点(0.3.54):绑定 connState 三态,不可达提示文�
   assert.ok(html.includes('Server unreachable'), 'boot.strings 缺不可达文案值');
 });
 
-test('不可达禁发(0.3.54):发送按钮 disabled 含 connState fail,就地提示复用 unsupported-hint', () => {
+test('不可达禁发(0.3.54):发送按钮 disabled 含 sendBlocked,就地提示复用 unsupported-hint', () => {
   const html = render();
+  // 0.3.96(P0-5):改走 sendBlocked()——探测抛错带 reason 时必须放行,让真实错误从调用面报出
   assert.ok(
-    html.includes(":disabled=\"isLoading(svcId(svc), m.name) || m.requestStream || $store.workbench.connState === 'fail'\""),
-    '发送按钮 disabled 必须含 connState fail 条件',
+    html.includes(":disabled=\"isLoading(svcId(svc), m.name) || m.requestStream || sendBlocked()\""),
+    '发送按钮 disabled 必须走 sendBlocked()',
   );
   // 提示与按钮同容器,复用 unsupported-hint 样式(CSS 零改动);0.3.91(W8)改 x-if 增删
   assert.ok(
@@ -323,6 +346,52 @@ test('不可达禁发(0.3.54):发送按钮 disabled 含 connState fail,就地提
   assert.ok(html.includes('Service unavailable'), 'boot.strings 缺禁发提示文案值');
   // 0.3.57:跃迁瞬时提醒文案
   assert.ok(html.includes('Connection restored') && html.includes('Connection lost'), 'boot.strings 缺跃迁提醒文案');
+});
+
+test('历史行标记(P1-12):走 historyMark/historyMarkClass,cancelled 有中性态', () => {
+  const html = render();
+  assert.ok(html.includes('x-text="historyMark(he)"'), '历史标记必须走组件方法(CSP 禁内联三元嵌套)');
+  assert.ok(html.includes(':class="historyMarkClass(he)"'), '历史标记颜色必须走组件方法');
+  assert.ok(!html.includes("he.ok ? '\u2713' : '\u2717'"), '不得再用 ok 二值渲染');
+});
+
+test('JSON 页语义说明(P1-13):null = 清空必须写在界面上', () => {
+  const html = render();
+  assert.ok(html.includes('class="json-hint"'), 'JSON 页缺语义说明槽');
+  assert.match(html, /null[^<]*clear/i, '说明必须点明 null 会清空字段');
+});
+
+test('可访问性:server-addr 补 Space(其余热区都是 Enter+Space)', () => {
+  const html = render();
+  const i = html.indexOf('class="server-addr"');
+  assert.ok(i >= 0, '缺 server-addr');
+  const tag = html.slice(i, html.indexOf('</span>', i));
+  assert.ok(tag.includes('@keydown.enter'), '缺 Enter');
+  assert.ok(tag.includes('@keydown.space'), '缺 Space(全文件其余 18 处热区都是 Enter+Space)');
+});
+
+test('可访问性:序列报告树行键盘可达', () => {
+  const html = render();
+  // 审计:序列报告树行只有 @click.stop,服务页同类树行有 tabindex + Enter/Space
+  const rows = html.match(/<div\s+class="tree-row"[\s\S]*?>/g) ?? [];
+  const seqRows = rows.filter((r) => r.includes('seqToggleTreeNode'));
+  assert.ok(seqRows.length >= 2, `应抓到序列报告树行(一元 + chunk 各一处),实际 ${seqRows.length}`);
+  for (const row of seqRows) {
+    assert.ok(row.includes('role="button"'), '序列树行缺 role=button');
+    assert.ok(row.includes('tabindex="0"'), '序列树行缺 tabindex');
+    assert.ok(row.includes('@keydown.enter'), '序列树行缺 Enter');
+    assert.ok(row.includes('@keydown.space'), '序列树行缺 Space');
+  }
+});
+
+test('可访问性:纯图标 × 移除按钮必须有可读名称', () => {
+  const html = render();
+  const buttons = html.match(/<button[^>]*class="btn btn-secondary btn-xs header-remove"[^>]*>×<\/button>/g) ?? [];
+  assert.ok(buttons.length >= 3, `应抓到 3 处纯图标移除按钮,实际 ${buttons.length}`);
+  for (const b of buttons) {
+    assert.ok(b.includes('aria-label='), `纯图标按钮缺 aria-label:${b}`);
+    assert.ok(b.includes('title='), `纯图标按钮缺 title:${b}`);
+  }
 });
 
 test('x-show 与 :style 不得同元素:services 重推后 :style 字符串重赋值会抹掉 x-show 的 display:none(空白行回归守卫)', () => {

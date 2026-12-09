@@ -40,6 +40,10 @@
     seqCompleted: 'Sequence completed',
     seqAborted: 'Sequence aborted at a failed step',
     seqStopped: 'Sequence stopped',
+    // 0.3.96(P0-2):宿主模板用命名占位,缺键时回退英文默认串(否则 toast 显示原始键名)
+    seqRunError: 'Sequence run failed: {message}',
+    // 0.3.96(P1-8):复制序列报告时点明被有界窗口挤出的早期消息条数
+    seqDroppedNote: '[{count} earlier messages dropped — only the most recent are kept]',
     // 0.3.78 环境/历史/grpcurl/WKT/断言/client·bidi 流
     envFileError: 'environments.json: {error}',
     grpcurlCopied: 'grpcurl command copied',
@@ -166,6 +170,13 @@
         var cfgStore = workbenchStore();
         if (typeof msg.server === 'string') cfgStore.server = msg.server;
         if (typeof msg.protoDir === 'string') cfgStore.protoDir = msg.protoDir;
+        // 0.3.96(P0-6):metadata 随 config 下发——改了 runner.metadata 后,未手工改过的 Headers 行
+        // 必须按新值重建,否则下一次调用仍发旧 metadata(旧宿主不带该字段时保持现状)。
+        // boot.metadata 无条件同步:组件未就绪时,之后才展开的方法也拿新值。
+        if (Array.isArray(msg.metadata)) {
+          boot.metadata = msg.metadata;
+          if (component) component.applyGlobalMetadata(msg.metadata);
+        }
         break;
       }
       case 'scope': {
@@ -185,6 +196,8 @@
         var prevConn = connStore.connState;
         var nextConn = msg.state === 'ok' ? 'ok' : 'fail';
         connStore.connState = nextConn;
+        // 0.3.96(P0-5):reason 只在探测抛错时出现;任何一次状态推送都要重置,旧原因不得滞留
+        connStore.connReason = typeof msg.reason === 'string' ? msg.reason : '';
         // 0.3.91(W8):conn-hint/svcUnavailable 已改 x-if(增删元素),内联 display 残留类
         // 结构性消除,0.3.69 的命令式 display 兜底退役;跃迁瞬时提醒保留。
         // 0.3.57:fail→ok 恢复,ok→fail 断开;unknown 首探不打扰
@@ -233,6 +246,20 @@
     return Alpine.store('workbench');
   }
 
+  // 0.3.96(P0-5):探测抛错(TLS/凭据配置错)带 reason 时必须放行发送——
+  // 否则真实错误永远不可达,用户只看到一句谎报的「不可达」。纯不可达(无 reason)照旧拦。
+  function connBlocksSend() {
+    var s = workbenchStore();
+    return s.connState === 'fail' && !s.connReason;
+  }
+
+  // 顶栏失败提示:有 reason 显示精确错误,否则退回通用「不可达」文案
+  function connFailText() {
+    var s = workbenchStore();
+    if (s.connState !== 'fail') return '';
+    return s.connReason ? s.connReason : str('connUnreachable');
+  }
+
   function applyServices(payload) {
     var store = workbenchStore();
     store.services = Array.isArray(payload) ? payload : [];
@@ -261,10 +288,10 @@
       return [{ text: text.trim() ? text : str('emptyLoadError') }];
     });
     endRefresh(store, str('refreshedErrors', { count: store.services.length, errors: store.errors.length }));
-    // 致命错误时 services 不会再来,停掉 loading 让错误卡片 + 空态可见
-    if (store.services.length === 0) {
-      store.state = 'ready';
-    }
+    // 0.3.96(P1-7):无条件停掉 loading——此前只在 services.length === 0 时置 ready,
+    // 已有服务列表时 loadError 会让转圈卡常驻、空态/无匹配提示永不出现。
+    // 旧列表与错误卡并存才是实情:用户仍可对着旧列表发起调用。
+    store.state = 'ready';
   }
 
   // 瞬时通知:refreshNotice 显示 2.5s 后自动消失;后到的提示覆盖先到的。
@@ -347,6 +374,8 @@
       refreshNoticeUndo: false,
       // 后端连通性:unknown=未探测(灰),host 推 connState 后转 ok(绿)/fail(红)
       connState: 'unknown',
+      // 0.3.96(P0-5):探测抛错(TLS/凭据配置错)的精确原因;非空时顶栏显示它并放行发送
+      connReason: '',
       // 顶视图切换(0.3.59):'services' 方法浏览 | 'sequence' 调用序列
       view: 'services',
       // 0.3.67 回到顶部浮动按钮显隐
@@ -435,10 +464,14 @@
         },
         // 0.3.84:状态点三态 tooltip(此前 7px 圆点无任何文字解释)
         connTitle() {
-          var s = workbenchStore().connState;
-          if (s === 'ok') return str('connOk');
-          if (s === 'fail') return str('connUnreachable');
+          var s = workbenchStore();
+          if (s.connState === 'ok') return str('connOk');
+          if (s.connState === 'fail') return connFailText();
           return str('connProbing');
+        },
+        // 0.3.96(P0-5):失败提示走精确原因(有 reason 时),模板 conn-hint 的 x-text 用
+        connHintText() {
+          return connFailText();
         },
       };
     });
@@ -466,6 +499,10 @@
       jsonWarnings: {},
       formErrors: {},
       headers: {},
+      // 0.3.96(P0-6):Headers 行的归属标记——dirty=用户手工改过(不随全局 metadata 重建),
+      // scoped=序列步级覆盖(不跟随全局)
+      headersDirty: {},
+      headersScoped: {},
       respMeta: {},
 
       // ---- 调用序列(0.3.59,ADR-0012) ----
@@ -523,6 +560,8 @@
             return { key: String((e && e.key) || ''), value: String((e && e.value) || '') };
           });
           this.headers = Object.assign({}, this.headers, { [key]: rows });
+          // 步级覆盖不跟随全局 metadata,config 推送时不得重建(P0-6)
+          if (noGlobal) this.headersScoped = Object.assign({}, this.headersScoped, { [key]: true });
         }
         return rows;
       },
@@ -531,12 +570,14 @@
         var rows = this.getHeaders(key, noGlobal).slice();
         rows.push({ key: '', value: '' });
         this.headers = Object.assign({}, this.headers, { [key]: rows });
+        this.markHeadersDirty(key);
       },
 
       removeHeaderRow: function (key, idx) {
         var rows = this.getHeaders(key).slice();
         rows.splice(idx, 1);
         this.headers = Object.assign({}, this.headers, { [key]: rows });
+        this.markHeadersDirty(key);
       },
 
       setHeaderField: function (key, idx, field, value) {
@@ -545,11 +586,36 @@
           return { key: field === 'key' ? value : row.key, value: field === 'value' ? value : row.value };
         });
         this.headers = Object.assign({}, this.headers, { [key]: rows });
+        this.markHeadersDirty(key);
+      },
+
+      // 用户动过这个 key 的行:config 推送新 metadata 时不得覆盖(P0-6)
+      markHeadersDirty: function (key) {
+        this.headersDirty = Object.assign({}, this.headersDirty, { [key]: true });
+      },
+
+      // 0.3.96(P0-6):全局 metadata 配置变更 → 重建「未手工改过且非步级覆盖」的 Headers 行
+      applyGlobalMetadata: function (list) {
+        var meta = Array.isArray(list) ? list : [];
+        var next = {};
+        var self = this;
+        Object.keys(this.headers).forEach(function (key) {
+          if (self.headersDirty[key] || self.headersScoped[key]) {
+            next[key] = self.headers[key];
+            return;
+          }
+          next[key] = meta.map(function (e) {
+            return { key: String((e && e.key) || ''), value: String((e && e.value) || '') };
+          });
+        });
+        this.headers = next;
       },
 
       // 发送前收敛:空 key 行丢弃,value 统一为字符串
-      collectMetadata: function (key) {
-        var rows = this.getHeaders(key);
+      // 0.3.96(P1-14):noGlobal 必须透传——步方法失效(编辑器未渲染)时若回落成全局 boot.metadata,
+      // 会被 buildSequencePayload 写成 step.metadata 存进 sequences.json,永久压过实时全局配置。
+      collectMetadata: function (key, noGlobal) {
+        var rows = this.getHeaders(key, noGlobal);
         var out = [];
         for (var i = 0; i < rows.length; i++) {
           var k = (rows[i].key || '').trim();
@@ -1418,10 +1484,15 @@
 
       // ---- 调用:postMessage 替代 fetch /api/call ----
 
+      // 0.3.96(P0-5):探测抛错带 reason 时放行,让真实错误从调用面报出
+      sendBlocked: function () {
+        return connBlocksSend();
+      },
+
       submitCall: function (svcName, methodName, method) {
         // 探测不可达禁发(0.3.54):与按钮 disabled 契约一致,在唯一 choke point 拦下
         // Enter 提交/脚本直调的绕过(一元/流式共用,同 isLoading 早退的教训)
-        if (workbenchStore().connState === 'fail') {
+        if (this.sendBlocked()) {
           return;
         }
         // 0.3.78(ADR-0013):client/bidi 流的「发送」= 往已打开的流里写一条;须在 isLoading 早退之前
@@ -1553,6 +1624,17 @@
         return time + '  ' + (entry.durationMs || 0) + 'ms';
       },
 
+      // 0.3.96(P1-12):cancelled 优先于 ok——用户主动取消的流既不是成功也不是失败,走中性标记
+      historyMark: function (entry) {
+        if (entry && entry.cancelled) return '\u25A0';
+        return entry && entry.ok ? '\u2713' : '\u2717';
+      },
+
+      historyMarkClass: function (entry) {
+        if (entry && entry.cancelled) return 'result-cancelled';
+        return entry && entry.ok ? 'result-ok' : 'result-err';
+      },
+
       // 恢复入参与 headers;JSON 页同步重生成文本(否则切过去仍是旧文本)
       restoreHistory: function (svcName, methodName, method, entry) {
         var key = this.methodKey(svcName, methodName);
@@ -1600,11 +1682,17 @@
         }
 
         this.setLoading(key, false);
-        this.setRespMeta(key, {
-          headers: Array.isArray(payload.responseHeaders) ? payload.responseHeaders : [],
-          trailers: Array.isArray(payload.responseTrailers) ? payload.responseTrailers : [],
-        });
         var stream = this.streams[key];
+        // 0.3.96(P1-11):流报错时保留已收到的 headers/trailers——toErrorPayload 不带这两个字段,
+        // 无条件 setRespMeta([]) 会把流中途已收到的响应元数据整块清掉,与「错误横幅与
+        // 已收 chunk 并存」的意图相悖。一元报错没有流上下文,照旧清掉上次的陈旧元数据。
+        var streamErrored = Boolean(stream) && !(payload.result && payload.result.status === 'ok');
+        if (!streamErrored) {
+          this.setRespMeta(key, {
+            headers: Array.isArray(payload.responseHeaders) ? payload.responseHeaders : [],
+            trailers: Array.isArray(payload.responseTrailers) ? payload.responseTrailers : [],
+          });
+        }
         if (stream) {
           this.streams = Object.assign({}, this.streams, {
             [key]: Object.assign({}, stream, { done: true }),
@@ -1759,7 +1847,9 @@
 
       // 0.3.67 回到顶部:平滑滚顶并立即藏按钮
       backToTop: function () {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        // 尊重系统「减少动态效果」:与 scrollToMethodRow 同契约(CSS 的 reduce 块管不到 JS)
+        var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        window.scrollTo({ top: 0, behavior: reduce ? 'auto' : 'smooth' });
         Alpine.store('workbench').backTop = false;
       },
 
@@ -1861,7 +1951,8 @@
             if (mode === 'json') step.jsonText = self.getJsonText(s.id);
             else step.values = self.formValues[s.id] || {};
             // 0.3.64 步级 metadata 覆盖(编辑器初始空,故仅覆盖项)与流接收上限
-            var md = self.collectMetadata(s.id);
+            // 0.3.96(P1-14):必须传 noGlobal=true,否则步方法失效时会把全局 metadata 误写成步级覆盖并持久化
+            var md = self.collectMetadata(s.id, true);
             if (md.length) step.metadata = md;
             var mm = self.seqMaxMsgsValue(s.id);
             if (mm !== null) step.maxMessages = mm;
@@ -1877,7 +1968,7 @@
       },
 
       runSequence: function () {
-        if (workbenchStore().connState === 'fail') return;
+        if (this.sendBlocked()) return;
         if (this.seqRunning) return;
         if (this.seqSteps.length === 0) { this.showSeqNotice(str('seqEmpty'), 'warn'); return; }
         this.seqReport = {};
@@ -1891,7 +1982,18 @@
 
       stopSequence: function () {
         if (this.seqStopping) return;
-        this.seqStopping = true;
+        // 增强:seqStopping 只在 stepStreamEnd / end 复位,而一元步没有流收尾事件——
+        // 点完停止按钮会一直显示「正在停止…」直到那一元返回,服务端慢时像卡死。
+        // 当前步不是流式就直接放行(停止请求已发出,后续事件照常收)。
+        var waitingOnStream = false;
+        for (var k in this.seqReport) {
+          var r = this.seqReport[k];
+          if (r && r.status === 'running' && r.responseStream) {
+            waitingOnStream = true;
+            break;
+          }
+        }
+        if (waitingOnStream) this.seqStopping = true;
         sendMessage({ type: 'stopSequence' });
       },
 
@@ -2058,6 +2160,9 @@
             this.seqRunning = false;
             this.seqStopping = false;
             this.seqStatus = ev.status;
+            // quiet:具体原因(失效步清单/运行前报错/作用域拦截)已由前一个事件弹给用户,
+            // 这里只复位状态,不再用笼统的结束通知把它顶掉。
+            if (ev.quiet) break;
             if (ev.status === 'completed') this.showSeqNotice(str('seqCompleted'), 'ok');
             else if (ev.status === 'aborted') this.showSeqNotice(str('seqAborted'), 'err');
             else if (ev.status === 'stopped') this.showSeqNotice(str('seqStopped'), 'warn');
@@ -2303,7 +2408,10 @@
           var head = self.seqStepTitle(e) + '  [' + e.status + (e.durationMs ? ' ' + e.durationMs + 'ms' : '') + ']';
           var body = e.responseStream ? self.seqChunkText(e.chunks) : e.body;
           var asserts = e.assertions.map(function (a) { return self.assertLine(a); }).join('\n');
-          return head + (asserts ? '\n' + asserts : '') + '\n' + (body || e.error || '');
+          // 0.3.96(P1-8):窗口挤出的早期 chunk 必须写进粘贴文本——否则报告写 N 条、粘出来少了早期块,
+          // 用户以为拿到的是全量。计数文本 seqChunkCountText 本就含 dropped,复制不能装不知道。
+          var droppedNote = e.dropped > 0 ? '\n' + str('seqDroppedNote', { count: e.dropped }) : '';
+          return head + (asserts ? '\n' + asserts : '') + '\n' + (body || e.error || '') + droppedNote;
         }).join('\n\n');
         if (!text) return;
         copyText(text).then(function (ok) {

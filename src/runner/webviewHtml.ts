@@ -102,6 +102,10 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
     enumPlaceholder: l10n.t('Enum value'),
     bytesHint: l10n.t('Base64-encoded value'),
     noParams: l10n.t('(no parameters)'),
+    // 可访问性:纯图标 × 按钮的可读名称
+    removeRow: l10n.t('Remove this row'),
+    // 0.3.96(P1-13):JSON 页语义说明——null = 清空该字段,键缺失 = 未提供、保留现值
+    jsonNullHint: l10n.t('Keys missing here keep their current value; set a key to null to clear that field.'),
     send: l10n.t('Send'),
     sending: l10n.t('Sending...'),
     success: l10n.t('Success'),
@@ -205,7 +209,11 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
     seqCompleted: l10n.t('Sequence completed'),
     seqAborted: l10n.t('Sequence aborted at a failed step'),
     seqStopped: l10n.t('Sequence stopped'),
-    seqRunError: l10n.t('Sequence run failed: {0}'),
+    // 0.3.96(P0-2):必须用命名占位——runner.js 的 str() 只按 /\{(\w+)\}/ 替换 vars 里的命名键,
+    // 位置占位 {0} 会被替换成空串,用户只看到「Sequence run failed: 」而看不到原因。
+    seqRunError: l10n.t('Sequence run failed: {message}'),
+    // 0.3.96(P1-8):复制序列报告时点明被有界窗口挤出的早期消息条数
+    seqDroppedNote: l10n.t('[{count} earlier messages dropped — only the most recent are kept]'),
     undo: l10n.t('Undo'),
     formReset: l10n.t('Form reset'),
     stepRemoved: l10n.t('Step removed'),
@@ -218,25 +226,6 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
     clientStreamBadge: l10n.t('client stream'),
     methodCountOne: l10n.t(' method'),
     methodCountMany: l10n.t(' methods'),
-    jsonParseFailed: l10n.t('JSON parse failed: {0}'),
-    topMustBeObject: l10n.t('Top level must be a JSON object'),
-    expectJsonArray: l10n.t('{0}: expected a JSON array, e.g. [1,2]'),
-    jsonArrayParseFailed: l10n.t('{0}: JSON array parse failed'),
-    expectBase64: l10n.t('{0}: expected base64 encoding'),
-    notANumber: l10n.t('{0}: not a valid number'),
-    jsonParseFailedPath: l10n.t('{0}: JSON parse failed'),
-    expectJsonObject: l10n.t('{0}: expected a JSON object'),
-    expectedObjectIgnored: l10n.t('{0} (expected an object, ignored)'),
-    badStepRef: l10n.t('Not a valid stepN reference'),
-    stepSep: l10n.t('step number must be followed by . or ['),
-    invalidPath: l10n.t('Invalid path'),
-    selfRef: l10n.t('Cannot reference the current step itself'),
-    futureRef: l10n.t('Cannot reference a later step that has not run yet'),
-    unclosedQuote: l10n.t('Unclosed quote'),
-    missingBracket: l10n.t('Missing ] after quoted key'),
-    unclosedBracket: l10n.t('Unclosed ['),
-    badIndex: l10n.t('Invalid array index "{0}"'),
-    emptySegment: l10n.t('Empty path segment'),
     // 0.3.78 动态文案(runner.js STRING_DEFAULTS 同键英文兜底)
     envFileError: l10n.t('environments.json: {error}'),
     grpcurlCopied: l10n.t('grpcurl command copied'),
@@ -260,6 +249,37 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
     // 0.3.84:seqAddTitle() 运行时读取(禁用态 tooltip 需要正常态文案作对照)
     addToSequence: l10n.t('Add to sequence'),
   };
+  /**
+   * utils 模块(utils/formMapping.ts、utils/placeholder.ts)的 msg() 文案表。
+   * 这些模块的 msg() 以「英文源串」为 key(缺键时回退英文,Node 侧也靠它),
+   * 与上面给 runner.js str() 用的符号键 strings 是两条通道——别混。
+   * 键必须与 l10n.t 的源串逐字一致(src/test/i18n.test.ts 有契约守护)。
+   */
+  const msgStrings = {
+    '{0} (expected an object, ignored)': l10n.t('{0} (expected an object, ignored)'),
+    'JSON parse failed: {0}': l10n.t('JSON parse failed: {0}'),
+    'Top level must be a JSON object': l10n.t('Top level must be a JSON object'),
+    '{0}: expected a JSON array, e.g. [1,2]': l10n.t('{0}: expected a JSON array, e.g. [1,2]'),
+    '{0}: JSON array parse failed': l10n.t('{0}: JSON array parse failed'),
+    '{0}: expected base64 encoding': l10n.t('{0}: expected base64 encoding'),
+    '{0}: not a valid number': l10n.t('{0}: not a valid number'),
+    '{0}: JSON parse failed': l10n.t('{0}: JSON parse failed'),
+    '{0}: expected a JSON object': l10n.t('{0}: expected a JSON object'),
+    'Expected an RFC 3339 timestamp, e.g. 2024-01-01T00:00:00Z': l10n.t('Expected an RFC 3339 timestamp, e.g. 2024-01-01T00:00:00Z'),
+    'Expected a duration, e.g. 1.5s': l10n.t('Expected a duration, e.g. 1.5s'),
+    'Expected true or false': l10n.t('Expected true or false'),
+    'Not a valid number': l10n.t('Not a valid number'),
+    'Not a valid stepN reference': l10n.t('Not a valid stepN reference'),
+    'step number must be followed by . or [': l10n.t('step number must be followed by . or ['),
+    'Invalid path': l10n.t('Invalid path'),
+    'Cannot reference the current step itself': l10n.t('Cannot reference the current step itself'),
+    'Cannot reference a later step that has not run yet': l10n.t('Cannot reference a later step that has not run yet'),
+    'Unclosed quote': l10n.t('Unclosed quote'),
+    'Missing ] after quoted key': l10n.t('Missing ] after quoted key'),
+    'Unclosed [': l10n.t('Unclosed ['),
+    'Invalid array index "{0}"': l10n.t('Invalid array index "{0}"'),
+    'Empty path segment': l10n.t('Empty path segment'),
+  };
   const boot = {
     server: options.server,
     protoDir: options.protoDir,
@@ -267,6 +287,7 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
     metadata: options.metadataDefault ?? [],
     services: options.initialServices ?? null,
     strings,
+    msgStrings,
   };
   const csp = [
     `default-src 'none'`,
@@ -316,7 +337,7 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
         <!-- 0.3.54:状态点绑定真实连通性(connState 由 host 探测推送;unknown=灰/ok=绿/fail=红) -->
         <!-- 0.3.84:状态点补 tooltip(三态语义此前全靠一个 7px 圆点传达) -->
         <!-- 0.3.75:地址可点击原地编辑(Enter/失焦确认、Esc 取消),确认经 setServer 消息持久化;赋值全走组件方法(@alpinejs/csp) -->
-        <span><span class="dot" :class="$store.workbench.connState" :title="connTitle()"></span><span class="server-addr" role="button" tabindex="0" title="${S.serverEditHint}" x-show="!editingServer" x-text="$store.workbench.server" @click="startEditServer()" @keydown.enter="startEditServer()"></span><input class="server-edit" type="text" spellcheck="false" autocomplete="off" x-show="editingServer" x-ref="serverInput" x-model="serverDraft" @keydown.enter="commitEditServer()" @keydown.escape="cancelEditServer()" @blur="commitEditServer()"><template x-if="$store.workbench.connState === 'fail'"><span class="conn-hint" x-text="$store.str.connUnreachable"></span></template></span>
+        <span><span class="dot" :class="$store.workbench.connState" :title="connTitle()"></span><span class="server-addr" role="button" tabindex="0" title="${S.serverEditHint}" x-show="!editingServer" x-text="$store.workbench.server" @click="startEditServer()" @keydown.enter="startEditServer()" @keydown.space="startEditServer()"></span><input class="server-edit" type="text" spellcheck="false" autocomplete="off" x-show="editingServer" x-ref="serverInput" x-model="serverDraft" @keydown.enter="commitEditServer()" @keydown.escape="cancelEditServer()" @blur="commitEditServer()"><template x-if="$store.workbench.connState === 'fail'"><span class="conn-hint" x-text="connHintText()"></span></template></span>
         <!-- 0.3.86:接口来源标识。作用域态(点 CodeLens「▶ 调用」进入)才显示,点击解除收窄回到
              protoDir 全量。用原生 button 而非 role=button 的 span:键盘可达性由浏览器负责,
              不必像 0.3.84 那批折叠热区一样手补 tabindex 与 Enter/Space。样式全在 runner.css。
@@ -355,12 +376,12 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
     </div>
 
     <div class="card" id="proto-loading-card" x-show="$store.workbench.state === 'loading'">
-      <div class="card-title"><span><span class="proto-loading-spinner"></span>${S.loadingTitle}</span></div>
+      <div class="card-title card-title-section"><span><span class="proto-loading-spinner"></span>${S.loadingTitle}</span></div>
       <p id="proto-loading-detail" class="proto-loading-detail">${S.loadingDetail}</p>
     </div>
 
     <div class="card error-card" id="proto-error-card" x-show="$store.workbench.errors.length > 0">
-      <div class="card-title">${S.errorCardTitle}</div>
+      <div class="card-title card-title-section">${S.errorCardTitle}</div>
       <template x-for="(e, eIdx) in $store.workbench.errors" :key="eIdx">
         <!-- 0.3.40:出错点分段渲染,spot 段红色波浪线(仿编辑器飘红);x-text 结构化转义,无注入面 -->
         <p class="error-line"><template x-for="(seg, sIdx) in $store.workbench.errorSegs[eIdx]" :key="sIdx"><span x-text="seg.text" :class="{ 'error-spot': seg.spot }"></span></template></p>
@@ -374,12 +395,12 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
 
     <div x-show="$store.workbench.view === 'services'">
     <div x-show="$store.workbench.state === 'ready' && filteredServices().length === 0 && query.trim()" class="empty-state">
-      <h2 style="font-size:16px">${S.noMatchTitle}</h2>
+      <h2>${S.noMatchTitle}</h2>
       <p>${S.noMatchHint}</p>
     </div>
 
     <div class="empty-state" x-show="$store.workbench.state === 'ready' && $store.workbench.services.length === 0 && !query.trim()">
-      <h2 style="font-size:16px">${S.emptyTitle}</h2>
+      <h2>${S.emptyTitle}</h2>
       <!-- 0.3.86:三分支互斥。作用域态下列表为空 = 该文件没声明 service,与 protoDir 配得
            好不好毫无关系;沿用旧文案会让人去改一个根本不相干的设置。 -->
       <p x-show="$store.workbench.scopedFile">${S.emptyScopedPre} <code x-text="scopeFileName()" :title="$store.workbench.scopedFile"></code>${S.emptyScopedPost}</p>
@@ -416,7 +437,7 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
               @keydown.space.prevent.stop="copyServiceName(svc)"
             >${COPY_ICON_SVG}</span>
             <span x-show="isServiceCopied(svc)" class="copy-badge">${S.copiedBadge}</span>
-            <span style="font-weight:400;text-transform:none;color:var(--text-faint)">
+            <span class="method-count">
               — <span x-text="methodCountLabel(filteredMethods(svc).length)"></span>
             </span>
           </span>
@@ -482,7 +503,7 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
                 <div class="method-panel" @click.stop>
                   <!-- 0.3.84:Headers 改默认折叠(与响应 metadata 同款折叠块 + 计数徽章),
                        无自定义行时不再占方法面板首屏 -->
-                  <div class="resp-meta headers-block">
+                  <div class="resp-meta">
                     <div
                       class="resp-meta-toggle"
                       role="button"
@@ -526,6 +547,8 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
                         <button
                           type="button"
                           class="btn btn-secondary btn-xs header-remove"
+                          title="${S.removeRow}"
+                          aria-label="${S.removeRow}"
                           @click="removeHeaderRow(methodKey(svcId(svc), m.name), hIdx)"
                         >×</button>
                       </div>
@@ -551,7 +574,7 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
                     <div x-show="isHistoryOpen(methodKey(svcId(svc), m.name))" class="resp-meta-body">
                       <template x-for="(he, heIdx) in historyFor(svcId(svc), m.name)" :key="he.ts + '-' + heIdx">
                         <div class="history-row">
-                          <span :class="he.ok ? 'result-ok' : 'result-err'" x-text="he.ok ? '✓' : '✗'"></span>
+                          <span :class="historyMarkClass(he)" x-text="historyMark(he)"></span>
                           <span class="history-time" x-text="historyLabel(he)"></span>
                           <button type="button" class="btn btn-secondary btn-xs" @click="restoreHistory(svcId(svc), m.name, m, he)">${S.historyRestore}</button>
                         </div>
@@ -817,6 +840,7 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
                         :value="getJsonText(methodKey(svcId(svc), m.name))"
                         @input="onJsonInput(methodKey(svcId(svc), m.name), $event.target.value)"
                       ></textarea>
+                      <div class="json-hint">${S.jsonNullHint}</div>
                       <div
                         x-show="getJsonError(methodKey(svcId(svc), m.name))"
                         class="json-error"
@@ -863,7 +887,7 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
                         type="button"
                         class="btn"
                         x-show="!m.requestStream"
-                        :disabled="isLoading(svcId(svc), m.name) || m.requestStream || $store.workbench.connState === 'fail'"
+                        :disabled="isLoading(svcId(svc), m.name) || m.requestStream || sendBlocked()"
                         @click="sendFromEditor(svcId(svc), m.name, m)"
                       >
                         <span x-show="!isLoading(svcId(svc), m.name)">${S.send}</span>
@@ -872,7 +896,7 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
                       <!-- 0.3.78(ADR-0013):client/bidi 流会话——打开 → 逐条发送当前表单 → 结束发送;取消在结果区 -->
                       <template x-if="m.requestStream">
                         <span class="duplex-controls">
-                          <button type="button" class="btn" :disabled="streamIsLive(svcId(svc), m.name) || $store.workbench.connState === 'fail'" @click="openDuplex(svcId(svc), m.name)">${S.duplexOpen}</button>
+                          <button type="button" class="btn" :disabled="streamIsLive(svcId(svc), m.name) || sendBlocked()" @click="openDuplex(svcId(svc), m.name)">${S.duplexOpen}</button>
                           <button type="button" class="btn btn-secondary" :disabled="!duplexCanSend(svcId(svc), m.name)" @click="sendFromEditor(svcId(svc), m.name, m)">${S.duplexSend}</button>
                           <button type="button" class="btn btn-secondary" :disabled="!duplexCanSend(svcId(svc), m.name)" @click="halfCloseDuplex(svcId(svc), m.name)">${S.duplexHalfClose}</button>
                           <span class="elapsed-hint" x-text="duplexSentText(svcId(svc), m.name)"></span>
@@ -1114,14 +1138,14 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
     </div>
 
     <div x-show="$store.workbench.view === 'sequence'">
-      <div class="card seq-controls">
+      <div class="card">
         <div class="seq-controls-row">
           <input type="text" class="seq-name" x-model="seqName" placeholder="${S.seqNamePlaceholder}" autocomplete="off">
           <button type="button" class="btn btn-secondary" @click="saveSequence()">${S.seqSave}</button>
           <button
             type="button"
             class="btn"
-            :disabled="seqRunning || seqSteps.length === 0 || $store.workbench.connState === 'fail'"
+            :disabled="seqRunning || seqSteps.length === 0 || sendBlocked()"
             @click="runSequence()"
           >
             <span x-show="!seqRunning">${S.seqRun}</span>
@@ -1149,7 +1173,7 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
 
       <div x-show="seqTab === 'steps'">
       <div class="card" x-show="seqSaved.length > 0">
-        <div class="card-title">${S.seqSavedTitle}</div>
+        <div class="card-title card-title-section">${S.seqSavedTitle}</div>
         <template x-for="s in seqSaved" :key="s.name">
           <div class="seq-saved-row">
             <span class="seq-saved-name" x-text="s.name"></span>
@@ -1217,7 +1241,7 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
                       placeholder="${S.headerValuePlaceholder}"
                       autocomplete="off"
                     >
-                    <button type="button" class="btn btn-secondary btn-xs header-remove" @click="removeHeaderRow(step.id, hIdx)">×</button>
+                    <button type="button" class="btn btn-secondary btn-xs header-remove" title="${S.removeRow}" aria-label="${S.removeRow}" @click="removeHeaderRow(step.id, hIdx)">×</button>
                   </div>
                 </template>
               </div>
@@ -1299,6 +1323,7 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
                   :value="getJsonText(step.id)"
                   @input="onJsonInput(step.id, $event.target.value)"
                 ></textarea>
+                <div class="json-hint">${S.jsonNullHint}</div>
                 <div x-show="getJsonError(step.id)" class="json-error" x-text="getJsonError(step.id)"></div>
               </div>
               <div x-show="hasJsonWarnings(step.id)" class="json-warning" x-text="jsonWarningText(step.id)"></div>
@@ -1340,7 +1365,7 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
                       </template>
                     </select>
                     <input type="text" class="header-value" x-show="assertNeedsExpected(a.op)" :value="a.expected" @input="setAssertField(step.id, aIdx, 'expected', $event.target.value)" placeholder="${S.assertExpectedPlaceholder}" autocomplete="off">
-                    <button type="button" class="btn btn-secondary btn-xs header-remove" @click="removeAssert(step.id, aIdx)">×</button>
+                    <button type="button" class="btn btn-secondary btn-xs header-remove" title="${S.removeRow}" aria-label="${S.removeRow}" @click="removeAssert(step.id, aIdx)">×</button>
                   </div>
                 </template>
               </div>
@@ -1362,7 +1387,7 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
       </div>
       <div class="card" x-show="hasSeqReport()">
         <div class="seq-report-actions">
-          <div class="card-title" style="margin-right: auto;">${S.seqReportTitle}</div>
+          <div class="card-title card-title-section push-right">${S.seqReportTitle}</div>
           <button type="button" class="btn btn-secondary btn-xs" x-show="hasSeqReport()" @click="toggleAllSeqReport()" x-text="allSeqReportOpen() ? $store.str.collapseAll : $store.str.expandAll"></button>
           <button type="button" class="btn btn-secondary" x-show="hasSeqReport()" @click="copySeqReport()">${S.seqCopyReport}</button>
         </div>
@@ -1397,7 +1422,12 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
                   class="tree-row"
                   :class="{ 'tree-row-container': row.children && row.children.length }"
                   :style="'padding-left:' + (row.depth * 14 + 8) + 'px'"
+                  role="button"
+                  tabindex="0"
+                  :aria-expanded="row.children && row.children.length ? seqIsTreeNodeOpen(entry.index, row.path) : null"
                   @click.stop="row.children && row.children.length ? seqToggleTreeNode(entry.index, row.path) : null"
+                  @keydown.enter.prevent.stop="row.children && row.children.length ? seqToggleTreeNode(entry.index, row.path) : null"
+                  @keydown.space.prevent.stop="row.children && row.children.length ? seqToggleTreeNode(entry.index, row.path) : null"
                 >
                   <span x-show="row.children && row.children.length" class="collapse-icon" x-text="seqIsTreeNodeOpen(entry.index, row.path) ? '▼' : '▶'"></span>
                   <span x-show="!(row.children && row.children.length)" class="tree-spacer"></span>
@@ -1408,7 +1438,7 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
                 </div>
               </template>
             </div>
-            <pre class="result-body seq-report-body" x-show="!entry.responseStream && !seqTreeAvailable(entry.index)" x-text="entry.body || entry.error"></pre>
+            <pre class="result-body" x-show="!entry.responseStream && !seqTreeAvailable(entry.index)" x-text="entry.body || entry.error"></pre>
             <!-- 0.3.81 流式:每 chunk 一条折叠条,条内同款折叠树(与普通流结果同构) -->
             <div x-show="entry.responseStream && seqStreamTreeable(entry.index)" class="stream-tree">
               <template x-for="sec in seqChunkSections(entry.index)" :key="sec.idx">
@@ -1431,7 +1461,12 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
                         class="tree-row"
                         :class="{ 'tree-row-container': row.children && row.children.length }"
                         :style="'padding-left:' + (row.depth * 14 + 8) + 'px'"
+                        role="button"
+                        tabindex="0"
+                        :aria-expanded="row.children && row.children.length ? seqIsTreeNodeOpen(entry.index, row.path) : null"
                         @click.stop="row.children && row.children.length ? seqToggleTreeNode(entry.index, row.path) : null"
+                        @keydown.enter.prevent.stop="row.children && row.children.length ? seqToggleTreeNode(entry.index, row.path) : null"
+                        @keydown.space.prevent.stop="row.children && row.children.length ? seqToggleTreeNode(entry.index, row.path) : null"
                       >
                         <span x-show="row.children && row.children.length" class="collapse-icon" x-text="seqIsTreeNodeOpen(entry.index, row.path) ? '▼' : '▶'"></span>
                         <span x-show="!(row.children && row.children.length)" class="tree-spacer"></span>
@@ -1445,7 +1480,7 @@ export function renderWorkbenchHtml(options: WorkbenchHtmlOptions): string {
                 </div>
               </template>
             </div>
-            <pre class="result-body seq-report-body" x-show="entry.responseStream && !seqStreamTreeable(entry.index) && entry.error" x-text="entry.error"></pre>
+            <pre class="result-body" x-show="entry.responseStream && !seqStreamTreeable(entry.index) && entry.error" x-text="entry.error"></pre>
           </div>
         </template>
       </div>

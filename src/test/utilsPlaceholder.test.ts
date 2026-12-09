@@ -144,12 +144,12 @@ test('resolveDeep:遍历对象/数组解析字符串叶,非字符串标量原样
   });
 });
 
-test('占位符标红文案(0.3.91):webview 随 boot.strings 本地化,Node 回退英文', () => {
-  // 审计 W3 同族:bad reason 此前硬编码中文。
+test('占位符标红文案(P0-3):webview 随 boot.msgStrings 本地化,Node 回退英文', () => {
+  // 审计 P0-3:msg() 的 key 是英文源串,必须查 boot.msgStrings(不是 runner.js str() 用的符号键 boot.strings)。
   const g = globalThis as Record<string, unknown>;
   g.window = {
     __PROTO_UTILS_BOOT__: {
-      strings: { 'Cannot reference a later step that has not run yet': '不能引用尚未执行的后续步' },
+      msgStrings: { 'Cannot reference a later step that has not run yet': '不能引用尚未执行的后续步' },
     },
   };
   try {

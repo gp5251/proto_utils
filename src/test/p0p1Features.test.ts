@@ -94,6 +94,39 @@ test('contains 断言(0.3.91):整值占位符对象期望值按 JSON 序列化�
   assert.deepEqual(results.map((r) => r.ok), [true]);
 });
 
+test('environments ensureFile(P2-19):走 tmp+rename 原子落盘,不得直写正式路径', async () => {
+  // 审计 P2-19:ensureFile 直接写正式路径,中途崩溃会留下半截 environments.json
+  const state = new MemoryState();
+  const files = new Map<string, string>();
+  const writes: string[] = [];
+  const renames: Array<[string, string]> = [];
+  const fs: SequenceStoreFs = {
+    readFile: async (f) => {
+      const snap = files.get(f);
+      if (snap === undefined) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return snap;
+    },
+    writeFile: async (f, d) => {
+      writes.push(f);
+      files.set(f, d);
+    },
+    mkdir: async () => undefined,
+    rename: async (f, t) => {
+      renames.push([f, t]);
+      files.set(t, files.get(f)!);
+      files.delete(f);
+    },
+  };
+  const envs = new Environments('/workspace', state, fs);
+  await envs.ensureFile();
+
+  assert.equal(renames.length, 1, '必须经 rename 落盘');
+  assert.equal(renames[0][1], envs.filePath, 'rename 目标必须是正式路径');
+  assert.notEqual(renames[0][0], envs.filePath, '不得直写正式路径');
+  assert.deepEqual(writes.filter((w) => w === envs.filePath), [], '正式路径不得被直接写入');
+  assert.ok(files.has(envs.filePath), '正式文件必须存在');
+});
+
 test('environments reload 并发(0.3.91):迟到的旧读不得覆盖新内容', async () => {
   // 审计 H7:reload 先清空再 await 读,无版本守卫;旧读后到即覆新。
   const state = new MemoryState();

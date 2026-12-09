@@ -1,4 +1,4 @@
-import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import type { MetadataEntry } from './config';
 
@@ -59,6 +59,8 @@ export interface SequenceStoreFs {
   mkdir(dir: string): Promise<void>;
   /** 0.3.91(H6):原子落盘用,临时文件 rename 到主文件。 */
   rename(from: string, to: string): Promise<void>;
+  /** 0.3.96(P2-19):落盘失败时清理临时文件;可选(旧替身未实现时跳过清理)。 */
+  unlink?(file: string): Promise<void>;
 }
 
 export const realFs: SequenceStoreFs = {
@@ -66,6 +68,7 @@ export const realFs: SequenceStoreFs = {
   writeFile: (file, data) => writeFile(file, data, 'utf8'),
   rename: (from, to) => rename(from, to),
   mkdir: (dir) => mkdir(dir, { recursive: true }).then(() => undefined),
+  unlink: (file) => unlink(file).then(() => undefined),
 };
 
 /** 相对工作区根的存储文件路径(固定,ADR-0012)。 */
@@ -178,8 +181,16 @@ export class SequenceStore {
     } catch {
       // 0.3.91(H6):损坏文件备份后重置空态,错误指明备份名;否则 list() 恒抛、
       // 序列功能全废且无恢复路径,损坏文件还会随版本库扩散。
+      // 0.3.96(P2-19):备份本身也可能失败(Windows 上文件被占用/无权限)——那时不能谎称已备份,
+      // 更不能把裸 fs 错误抛给用户(看不出「序列功能为什么全废」)。
       const backup = `${this.file}.corrupt-${Date.now()}`;
-      await this.fs.rename(this.file, backup);
+      try {
+        await this.fs.rename(this.file, backup);
+      } catch (err) {
+        throw new SequenceStoreError(
+          `${path.basename(this.file)} is corrupt and could not be backed up (${err instanceof Error ? err.message : String(err)}). Fix or remove the file, then reload.`,
+        );
+      }
       throw new SequenceStoreError(
         `${path.basename(this.file)} is corrupt; backed up to ${path.basename(backup)} and reset to empty. Restore entries from the backup if needed.`,
       );
@@ -237,8 +248,14 @@ export class SequenceStore {
     await this.fs.mkdir(this.dir);
     // 0.3.91(H6):临时文件 + rename 原子落盘,中途崩溃不再留半截主文件
     const tmp = `${this.file}.tmp-${process.pid}-${Date.now()}`;
-    await this.fs.writeFile(tmp, JSON.stringify(all, null, 2));
-    await this.fs.rename(tmp, this.file);
+    try {
+      await this.fs.writeFile(tmp, JSON.stringify(all, null, 2));
+      await this.fs.rename(tmp, this.file);
+    } catch (err) {
+      // 0.3.96(P2-19):落盘失败必须清理临时文件,否则反复失败会在 .proto-utils/ 堆一堆 tmp-*
+      await this.fs.unlink?.(tmp).catch(() => undefined);
+      throw err;
+    }
   }
 }
 

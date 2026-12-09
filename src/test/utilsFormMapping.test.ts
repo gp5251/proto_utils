@@ -97,10 +97,37 @@ test('applyJsonText: 数组/对象字符串化进 repeated/message 的 textarea 
   assert.equal(r.values.items, '[{"a":1}]');
 });
 
-test('applyJsonText: null 视为未提供,保留现值', () => {
-  const r = applyJsonText(fields, '{"note": null}', { note: 'keep' });
+test('applyJsonText(P1-13):JSON 里的 null = 清空该字段;键缺失才是「未提供、保留现值」', () => {
+  // 审计 P1-13:null 此前被当成「未提供」,用户没法用 JSON 清空字段(嵌套 message 尤其无解)。
+  const current = {
+    note: 'keep', fileId: '1', bShowComment: true, ids: '[1,2]', node: { id: '3', childName: 'x' }, items: '[{"a":1}]',
+  };
+
+  // 标量 / bool / repeated / message 文本框:null → 空
+  const r = applyJsonText(
+    fields,
+    '{"note": null, "fileId": null, "bShowComment": null, "ids": null, "items": null}',
+    current,
+  );
   assert.ok(r.ok);
-  assert.equal(r.values.note, 'keep');
+  assert.equal(r.values.note, '', '标量清空为空串');
+  assert.equal(r.values.fileId, '', '数字清空为空串');
+  assert.equal(r.values.bShowComment, false, 'bool 清空为 false');
+  assert.equal(r.values.ids, '', 'repeated 清空为空串');
+  assert.equal(r.values.items, '', 'message 文本框清空为空串');
+
+  // 嵌套 message:null → 空对象(不再是「保留现值」)
+  const nested = applyJsonText(fields, '{"node": null}', current);
+  assert.ok(nested.ok);
+  assert.deepEqual(nested.values.node, {}, '嵌套 message 清空为空对象');
+
+  // 键缺失:仍是「未提供、保留现值」(合并语义不变)
+  const absent = applyJsonText(fields, '{"note": "new"}', current);
+  assert.ok(absent.ok);
+  assert.equal(absent.values.note, 'new');
+  assert.equal(absent.values.fileId, '1', '未出现的键保留现值');
+  assert.equal(absent.values.ids, '[1,2]', '未出现的键保留现值');
+  assert.deepEqual(absent.values.node, { id: '3', childName: 'x' }, '未出现的键保留现值');
 });
 
 test('applyJsonText: 无效 JSON 拒绝且不碰 values', () => {
@@ -286,14 +313,43 @@ test('WKT 输入助手:识别 Timestamp/Duration/wrapper 并与线上对象往�
   assert.equal(wktToWire('BoolValue', 'yes'), undefined);
 });
 
-test('校验文案(0.3.91):webview 随 boot.strings 本地化,Node 回退英文', () => {
-  // 审计 W3:校验红字此前硬编码中文,英文用户见中文报错。
+test('校验文案(P0-3):webview 随 boot.msgStrings 本地化,Node 回退英文', () => {
+  // 审计 P0-3:msg() 的 key 是英文源串,曾去查 boot.strings(那是给 runner.js str() 的符号键),
+  // 永远查不到 → 中文界面下校验红字静默退回英文;WKT 提示更是直接硬编码中文。
   const g = globalThis as Record<string, unknown>;
+  const wktFields: FieldInfo[] = [
+    {
+      name: 'at', type: 'object', required: false, label: 'optional', protoType: 'TYPE_MESSAGE', refType: 'Timestamp',
+      nestedFields: [
+        { name: 'seconds', type: 'string', required: false, label: 'optional', protoType: 'TYPE_INT64' },
+        { name: 'nanos', type: 'number', required: false, label: 'optional', protoType: 'TYPE_INT32' },
+      ],
+    },
+    {
+      name: 'dur', type: 'object', required: false, label: 'optional', protoType: 'TYPE_MESSAGE', refType: 'Duration',
+      nestedFields: [
+        { name: 'seconds', type: 'string', required: false, label: 'optional', protoType: 'TYPE_INT64' },
+        { name: 'nanos', type: 'number', required: false, label: 'optional', protoType: 'TYPE_INT32' },
+      ],
+    },
+    {
+      name: 'flag', type: 'object', required: false, label: 'optional', protoType: 'TYPE_MESSAGE', refType: 'BoolValue',
+      nestedFields: [{ name: 'value', type: 'boolean', required: false, label: 'optional', protoType: 'TYPE_BOOL' }],
+    },
+    {
+      name: 'num', type: 'object', required: false, label: 'optional', protoType: 'TYPE_MESSAGE', refType: 'Int32Value',
+      nestedFields: [{ name: 'value', type: 'number', required: false, label: 'optional', protoType: 'TYPE_INT32' }],
+    },
+  ];
   g.window = {
     __PROTO_UTILS_BOOT__: {
-      strings: {
+      msgStrings: {
         'JSON parse failed: {0}': 'JSON 解析失败：{0}',
         '{0}: not a valid number': '{0}: 不是合法数字',
+        'Expected an RFC 3339 timestamp, e.g. 2024-01-01T00:00:00Z': '应为 RFC 3339 时间，如 2024-01-01T00:00:00Z',
+        'Expected a duration, e.g. 1.5s': '应为时长，如 1.5s',
+        'Expected true or false': '应为 true 或 false',
+        'Not a valid number': '不是合法数字',
       },
     },
   };
@@ -306,10 +362,20 @@ test('校验文案(0.3.91):webview 随 boot.strings 本地化,Node 回退英文'
       { n: 'abc' },
     );
     assert.match(probs[0], /^n: 不是合法数字/);
+    // WKT 提示也必须走 msg()(此前是硬编码中文,英文用户见中文)
+    assert.match(validateFormValues(wktFields, { at: 'nope' })[0], /^at: 应为 RFC 3339 时间/);
+    assert.match(validateFormValues(wktFields, { dur: 'nope' })[0], /^dur: 应为时长/);
+    assert.match(validateFormValues(wktFields, { flag: 'nope' })[0], /^flag: 应为 true 或 false/);
+    assert.match(validateFormValues(wktFields, { num: 'nope' })[0], /^num: 不是合法数字/);
   } finally {
     delete g.window;
   }
   const r2 = validateJsonText('{bad');
   assert.equal(r2.ok, false);
   if (!r2.ok) assert.match(r2.error, /^JSON parse failed:/);
+  // Node 回退英文:硬编码中文已清掉
+  assert.match(validateFormValues(wktFields, { at: 'nope' })[0], /^at: Expected an RFC 3339 timestamp/);
+  assert.match(validateFormValues(wktFields, { dur: 'nope' })[0], /^dur: Expected a duration/);
+  assert.match(validateFormValues(wktFields, { flag: 'nope' })[0], /^flag: Expected true or false/);
+  assert.match(validateFormValues(wktFields, { num: 'nope' })[0], /^num: Not a valid number/);
 });

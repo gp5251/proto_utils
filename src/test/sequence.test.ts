@@ -92,7 +92,8 @@ test('运行前整体校验:任一步方法失效 → validationFailed + aborted
   const vf = events.find((e) => e.type === 'validationFailed');
   assert.ok(vf && vf.type === 'validationFailed');
   assert.deepEqual(vf.missing, [{ index: 1, service: 'Auth', method: 'Ghost' }]);
-  assert.deepEqual(events[events.length - 1], { type: 'end', status: 'aborted' });
+  // 0.3.96(P0-1):前一个事件已把具体原因(失效步清单)弹给用户,end 必须 quiet 免得被「序列已中止」覆盖
+  assert.deepEqual(events[events.length - 1], { type: 'end', status: 'aborted', quiet: true });
   assert.equal(fake.unary.length, 0);
 });
 
@@ -427,6 +428,38 @@ test('步级 metadata 按 key 合并全局(0.3.64):同 key 步级优先,异 key 
   ]);
 });
 
+test('运行中 proto 变更致方法消失(P0-4):该步 stepFailed + aborted,不再盲发请求', async () => {
+  // 审计 P0-4:引擎只在开头整体校验一次;运行中保存 proto 把方法删掉后,
+  // 后续步会照发请求,只在传输层报一句不提 proto 变更的 "Method not found"。
+  const events: SequenceEvent[] = [];
+  const fake = new FakeRunner((_s, m) => (m === 'X' ? ok({ id: 1 }) : ok({ done: true })));
+  let loads = 0;
+  const runner = new SequenceRunner({
+    runner: fake,
+    registry: {
+      load: async () => {
+        loads++;
+        // 第二次加载(proto 已变)起 Y 不再存在
+        return { services: loads === 1 ? [svc('A', 'X', 'Y')] : [svc('A', 'X')], errors: [] };
+      },
+    },
+    getConfig: () => ({ protoDir: 'x', metadata: [] }),
+    onEvent: (e) => events.push(e),
+  });
+  await runner.run({
+    name: 's',
+    steps: [
+      { service: 'A', method: 'X', mode: 'form', responseStream: false },
+      { service: 'A', method: 'Y', mode: 'form', responseStream: false },
+    ],
+  });
+  assert.equal(fake.unary.length, 1, '失效的那一步不得发起调用');
+  const failed = events.find((e) => e.type === 'stepFailed');
+  assert.ok(failed && failed.index === 1, '失效步必须报 stepFailed');
+  assert.match((failed as { error: string }).error, /Y/, '错误要点名失效方法');
+  assert.deepEqual(events[events.length - 1], { type: 'end', status: 'aborted' });
+});
+
 test('运行前 load 抛错(0.3.91):run 不 reject,发 runError + end(aborted),零调用', async () => {
   // 审计 H1:首载 await 在 try 外时 load 抛错 → 无 end 事件 → webview seqRunning 永真。
   const events: SequenceEvent[] = [];
@@ -443,6 +476,7 @@ test('运行前 load 抛错(0.3.91):run 不 reject,发 runError + end(aborted),�
   });
   const re = events.find((e) => e.type === 'runError');
   assert.ok(re, 'load 抛错必须发 runError 事件供 webview 弹可见通知');
-  assert.deepEqual(events[events.length - 1], { type: 'end', status: 'aborted' });
+  // 0.3.96(P0-1):runError 已给出具体报错文本,end 必须 quiet,否则通知被 seqAborted 顶掉
+  assert.deepEqual(events[events.length - 1], { type: 'end', status: 'aborted', quiet: true });
   assert.equal(fake.unary.length, 0);
 });
